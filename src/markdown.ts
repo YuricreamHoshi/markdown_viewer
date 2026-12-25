@@ -64,8 +64,50 @@ export function stripFrontMatter(source: string): string {
   return match ? source.slice(match[0].length) : source;
 }
 
+export function relaxCjkEmphasis(source: string): string {
+  const slots: string[] = [];
+  const stash = (chunk: string) => {
+    slots.push(chunk);
+    return `\u0000${slots.length - 1}\u0000`;
+  };
+  let text = source.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, stash);
+  text = text.replace(/`[^`\n]+`/g, stash);
+  text = text.replace(/\*{1,3}|_{1,3}/gu, (match, offset, whole: string) => {
+    const before = whole[offset - 1] ?? "";
+    const after = whole[offset + match.length] ?? "";
+    const punct = /[\p{P}\p{S}]/u;
+    let next = match;
+    if (before && punct.test(before)) {
+      next = `\u200b${next}`;
+    }
+    if (after && punct.test(after)) {
+      next = `${next}\u200b`;
+    }
+    return next;
+  });
+  return text.replace(/\u0000(\d+)\u0000/g, (_match, index) => slots[Number(index)] ?? "");
+}
+
+export function collectRelatedHrefs(source: string): string[] {
+  const hrefs = new Set<string>();
+  const pattern = /!\[[^\]]*]\(([^)]+)\)|\[[^\]]*]\(([^)]+)\)/g;
+  for (const match of source.matchAll(pattern)) {
+    const raw = (match[1] ?? match[2] ?? "").trim().replace(/^<|>$/g, "");
+    const href = raw.split(/\s+/)[0]?.split("#")[0] ?? "";
+    if (!href || /^(https?:|mailto:|data:)/i.test(href)) {
+      continue;
+    }
+    if (/\.(svg|png|jpe?g|gif|webp|bmp|drawio|puml|plantuml)$/i.test(href)) {
+      hrefs.add(href);
+    }
+  }
+  return Array.from(hrefs);
+}
+
 export function renderMarkdown(source: string): { html: string; outline: OutlineItem[] } {
-  const tokens = md.parse(stripFrontMatter(source), {});
+  const stripped = stripFrontMatter(source);
+  const lineOffset = source.slice(0, source.length - stripped.length).split(/\r?\n/).length - 1;
+  const tokens = md.parse(relaxCjkEmphasis(stripped), {});
   const outline: OutlineItem[] = [];
   const used = new Map<string, number>();
 
@@ -82,6 +124,7 @@ export function renderMarkdown(source: string): { html: string; outline: Outline
       id,
       level: Number(token.tag.slice(1)),
       text,
+      line: (token.map?.[0] ?? 0) + 1 + Math.max(0, lineOffset),
     });
   }
 

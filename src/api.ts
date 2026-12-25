@@ -4,6 +4,7 @@ import type {
   PlantumlDeps,
   ResolvedLink,
   Settings,
+  SiblingFile,
 } from "./types";
 
 export function readMarkdown(path: string) {
@@ -30,12 +31,16 @@ export function checkPlantumlDeps() {
   return invoke<PlantumlDeps>("check_plantuml_deps");
 }
 
-export function watchMarkdown(path: string) {
-  return invoke<void>("watch_markdown", { path });
+export function watchMarkdown(path: string, related: string[] = []) {
+  return invoke<void>("watch_markdown", { path, related });
 }
 
 export function unwatchMarkdown() {
   return invoke<void>("unwatch_markdown");
+}
+
+export function listMarkdownSiblings(path: string) {
+  return invoke<SiblingFile[]>("list_markdown_siblings", { path });
 }
 
 export function loadSettings() {

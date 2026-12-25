@@ -130,7 +130,7 @@ export async function loadPreviewImages(
   await Promise.all(
     images.map(async (image) => {
       const src = image.getAttribute("src");
-      if (!src || /^(https?:|data:)/i.test(src)) {
+      if (!src || /^(https?:|data:)/i.test(src) || /\.svg($|\?)/i.test(src)) {
         return;
       }
       try {

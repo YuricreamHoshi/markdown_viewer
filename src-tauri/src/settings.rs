@@ -14,15 +14,19 @@ pub struct WindowState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub last_file: Option<String>,
     pub theme: String,
     pub language: String,
     pub zoom: f64,
     pub outline_collapsed: bool,
+    pub outline_width: f64,
+    pub sidebar_mode: String,
+    pub invert_figures: bool,
     pub view_mode: String,
     pub recent_files: Vec<String>,
+    pub open_tabs: Vec<String>,
     pub window: Option<WindowState>,
 }
 
@@ -34,8 +38,12 @@ impl Default for Settings {
             language: "system".into(),
             zoom: 1.0,
             outline_collapsed: false,
+            outline_width: 248.0,
+            sidebar_mode: "outline".into(),
+            invert_figures: false,
             view_mode: "preview".into(),
             recent_files: Vec::new(),
+            open_tabs: Vec::new(),
             window: None,
         }
     }

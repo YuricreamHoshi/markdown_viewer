@@ -9,6 +9,7 @@ const messages = {
     preview: "预览",
     source: "源码",
     outline: "大纲",
+    files: "文件",
     recent: "最近文件",
     theme: "主题",
     themeSystem: "跟随系统",
@@ -18,10 +19,14 @@ const messages = {
     languageSystem: "跟随系统",
     languageZh: "简体中文",
     languageEn: "English",
+    settings: "设置",
+    invertFigures: "深色模式反色图表",
     find: "查找",
     findPlaceholder: "在文档中查找",
     findNext: "下一个",
     findPrev: "上一个",
+    findCount: "{current} / {total}",
+    findNone: "无结果",
     close: "关闭",
     emptyTitle: "打开 Markdown 文件",
     emptyHint: "点击“打开”，或将一个 .md / .markdown 文件拖入窗口。",
@@ -36,8 +41,23 @@ const messages = {
     plantumlFailed: "PlantUML 渲染失败。下面显示源码。",
     mermaidFailed: "Mermaid 渲染失败。下面显示源码。",
     noRecent: "没有最近文件",
+    noFiles: "当前目录没有其他 Markdown 文件",
     zoomReset: "重置缩放",
+    zoomIn: "放大",
+    zoomOut: "缩小",
     appName: "Markdown Viewer",
+    expand: "放大",
+    actualSize: "1:1",
+    exportSvg: "导出 SVG",
+    copyPng: "复制 PNG",
+    viewSource: "源码",
+    hideSource: "隐藏源码",
+    invert: "反色",
+    resetView: "复位",
+    copied: "已复制到剪贴板",
+    copyFailed: "复制失败",
+    closeTab: "关闭标签",
+    editableSource: "可编辑源文件",
   },
   en: {
     open: "Open",
@@ -47,6 +67,7 @@ const messages = {
     preview: "Preview",
     source: "Source",
     outline: "Outline",
+    files: "Files",
     recent: "Recent",
     theme: "Theme",
     themeSystem: "System",
@@ -56,10 +77,14 @@ const messages = {
     languageSystem: "System",
     languageZh: "简体中文",
     languageEn: "English",
+    settings: "Settings",
+    invertFigures: "Invert figures in dark mode",
     find: "Find",
     findPlaceholder: "Find in document",
     findNext: "Next",
     findPrev: "Previous",
+    findCount: "{current} / {total}",
+    findNone: "No results",
     close: "Close",
     emptyTitle: "Open a Markdown file",
     emptyHint: "Click Open, or drag a single .md / .markdown file into the window.",
@@ -74,8 +99,23 @@ const messages = {
     plantumlFailed: "PlantUML rendering failed. Source is shown below.",
     mermaidFailed: "Mermaid rendering failed. Source is shown below.",
     noRecent: "No recent files",
+    noFiles: "No other Markdown files in this folder",
     zoomReset: "Reset zoom",
+    zoomIn: "Zoom in",
+    zoomOut: "Zoom out",
     appName: "Markdown Viewer",
+    expand: "Expand",
+    actualSize: "1:1",
+    exportSvg: "Export SVG",
+    copyPng: "Copy PNG",
+    viewSource: "Source",
+    hideSource: "Hide source",
+    invert: "Invert",
+    resetView: "Reset",
+    copied: "Copied to clipboard",
+    copyFailed: "Copy failed",
+    closeTab: "Close tab",
+    editableSource: "Editable source",
   },
 } as const;
 
@@ -90,4 +130,17 @@ export function resolveLanguage(preference: string): ResolvedLanguage {
 
 export function t(language: ResolvedLanguage, key: MessageKey): string {
   return messages[language][key];
+}
+
+export function tCount(
+  language: ResolvedLanguage,
+  current: number,
+  total: number,
+): string {
+  if (total === 0) {
+    return t(language, "findNone");
+  }
+  return t(language, "findCount")
+    .replace("{current}", String(current))
+    .replace("{total}", String(total));
 }

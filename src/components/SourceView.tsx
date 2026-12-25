@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { markdown } from "@codemirror/lang-markdown";
@@ -9,6 +9,11 @@ import type { ResolvedTheme } from "../types";
 interface SourceViewProps {
   content: string;
   theme: ResolvedTheme;
+}
+
+export interface SourceViewHandle {
+  scrollToLine: (line: number) => void;
+  getTopLine: () => number;
 }
 
 const lightHighlight = HighlightStyle.define([
@@ -65,10 +70,35 @@ function editorTheme(theme: ResolvedTheme) {
   ];
 }
 
-export function SourceView({ content, theme }: SourceViewProps) {
+export const SourceView = forwardRef<SourceViewHandle, SourceViewProps>(function SourceView(
+  { content, theme },
+  ref,
+) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const themeCompartment = useRef(new Compartment());
+
+  useImperativeHandle(ref, () => ({
+    scrollToLine(line: number) {
+      const view = viewRef.current;
+      if (!view) {
+        return;
+      }
+      const safeLine = Math.min(Math.max(1, line), view.state.doc.lines);
+      const info = view.state.doc.line(safeLine);
+      view.dispatch({
+        effects: EditorView.scrollIntoView(info.from, { y: "start", yMargin: 24 }),
+      });
+    },
+    getTopLine() {
+      const view = viewRef.current;
+      if (!view) {
+        return 1;
+      }
+      const block = view.lineBlockAtHeight(view.scrollDOM.scrollTop + 8);
+      return view.state.doc.lineAt(block.from).number;
+    },
+  }));
 
   useEffect(() => {
     if (!hostRef.current) {
@@ -120,4 +150,4 @@ export function SourceView({ content, theme }: SourceViewProps) {
   }, [theme]);
 
   return <div className="source-view" ref={hostRef} />;
-}
+});

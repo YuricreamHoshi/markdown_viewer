@@ -16,6 +16,13 @@ use crate::watcher::{self, WatchState};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SiblingFile {
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MarkdownFile {
     pub path: String,
     pub content: String,
@@ -140,8 +147,50 @@ pub fn watch_markdown(
     app: AppHandle,
     state: State<WatchState>,
     path: String,
+    related: Option<Vec<String>>,
 ) -> Result<(), String> {
-    watcher::watch_file(app, &state, PathBuf::from(path))
+    let markdown = PathBuf::from(&path);
+    let mut paths = vec![markdown.clone()];
+    if let Some(related) = related {
+        for href in related {
+            if href.trim().is_empty() {
+                continue;
+            }
+            if let Ok(resolved) = resolve_href(&markdown, &href) {
+                if !paths.iter().any(|existing| existing == &resolved) {
+                    paths.push(resolved);
+                }
+            }
+        }
+    }
+    watcher::watch_files(app, &state, paths)
+}
+
+#[tauri::command]
+pub fn list_markdown_siblings(path: String) -> Result<Vec<SiblingFile>, String> {
+    let file_path = PathBuf::from(&path);
+    let canonical = canonicalize_existing(&file_path).unwrap_or(file_path);
+    let dir = canonical
+        .parent()
+        .ok_or_else(|| "当前文件没有父目录".to_string())?;
+    let mut files = Vec::new();
+    let entries = fs::read_dir(dir).map_err(|err| format!("无法读取目录: {err}"))?;
+    for entry in entries.flatten() {
+        let entry_path = entry.path();
+        if !entry_path.is_file() || !is_markdown_path(&entry_path) {
+            continue;
+        }
+        let resolved = canonicalize_existing(&entry_path).unwrap_or(entry_path);
+        files.push(SiblingFile {
+            name: resolved
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| resolved.to_string_lossy().into_owned()),
+            path: resolved.to_string_lossy().into_owned(),
+        });
+    }
+    files.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+    Ok(files)
 }
 
 #[tauri::command]

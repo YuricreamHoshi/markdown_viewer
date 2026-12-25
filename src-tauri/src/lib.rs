@@ -22,6 +22,7 @@ pub fn run() {
             commands::check_plantuml_deps,
             commands::watch_markdown,
             commands::unwatch_markdown,
+            commands::list_markdown_siblings,
             commands::load_settings,
             commands::save_settings,
             commands::get_startup_file
