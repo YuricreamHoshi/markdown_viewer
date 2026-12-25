@@ -1,0 +1,156 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use base64::Engine;
+use serde::Serialize;
+use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
+
+use crate::encoding::decode_markdown;
+use crate::paths::{
+    canonicalize_existing, is_markdown_path, mime_from_path, resolve_href, split_hash,
+};
+use crate::plantuml::{self, PlantumlDeps};
+use crate::settings::{self, Settings};
+use crate::watcher::{self, WatchState};
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownFile {
+    pub path: String,
+    pub content: String,
+    pub encoding: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedLink {
+    pub path: String,
+    pub hash: Option<String>,
+    pub exists: bool,
+    pub is_markdown: bool,
+}
+
+#[tauri::command]
+pub fn read_markdown(path: String) -> Result<MarkdownFile, String> {
+    let file_path = PathBuf::from(&path);
+    if !is_markdown_path(&file_path) {
+        return Err("只支持打开 .md 或 .markdown 文件".into());
+    }
+    let canonical = canonicalize_existing(&file_path)?;
+    let bytes = fs::read(&canonical).map_err(|err| format!("无法读取文件: {err}"))?;
+    let (content, encoding) = decode_markdown(&bytes);
+    Ok(MarkdownFile {
+        path: canonical.to_string_lossy().into_owned(),
+        content,
+        encoding: encoding.into(),
+    })
+}
+
+#[tauri::command]
+pub fn resolve_link(base_file: String, href: String) -> Result<ResolvedLink, String> {
+    let (path_part, hash) = split_hash(&href);
+    if path_part.is_empty() {
+        return Ok(ResolvedLink {
+            path: base_file,
+            hash,
+            exists: true,
+            is_markdown: true,
+        });
+    }
+
+    if is_external_href(&path_part) {
+        return Ok(ResolvedLink {
+            path: path_part,
+            hash,
+            exists: true,
+            is_markdown: false,
+        });
+    }
+
+    let resolved = resolve_href(Path::new(&base_file), &path_part)?;
+    Ok(ResolvedLink {
+        exists: resolved.exists(),
+        is_markdown: is_markdown_path(&resolved),
+        path: resolved.to_string_lossy().into_owned(),
+        hash,
+    })
+}
+
+#[tauri::command]
+pub fn read_image_data_url(base_file: String, href: String) -> Result<String, String> {
+    if is_external_href(&href) {
+        return Ok(href);
+    }
+    let resolved = resolve_href(Path::new(&base_file), &href)?;
+    let bytes = fs::read(&resolved).map_err(|err| format!("无法读取图片: {err}"))?;
+    let mime = mime_from_path(&resolved);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:{mime};base64,{encoded}"))
+}
+
+#[tauri::command]
+pub fn open_external(app: AppHandle, target: String) -> Result<(), String> {
+    if target.starts_with("http://") || target.starts_with("https://") {
+        app.opener()
+            .open_url(&target, None::<&str>)
+            .map_err(|err| format!("无法打开链接: {err}"))
+    } else {
+        app.opener()
+            .open_path(&target, None::<&str>)
+            .map_err(|err| format!("无法打开文件: {err}"))
+    }
+}
+
+#[tauri::command]
+pub fn render_plantuml(app: AppHandle, source: String) -> Result<String, String> {
+    plantuml::render_svg(&app, &source)
+}
+
+#[tauri::command]
+pub fn check_plantuml_deps(app: AppHandle) -> PlantumlDeps {
+    plantuml::check_deps(&app)
+}
+
+#[tauri::command]
+pub fn watch_markdown(
+    app: AppHandle,
+    state: State<WatchState>,
+    path: String,
+) -> Result<(), String> {
+    watcher::watch_file(app, &state, PathBuf::from(path))
+}
+
+#[tauri::command]
+pub fn unwatch_markdown(state: State<WatchState>) -> Result<(), String> {
+    watcher::unwatch(&state)
+}
+
+#[tauri::command]
+pub fn load_settings(app: AppHandle) -> Settings {
+    settings::load(&app)
+}
+
+#[tauri::command]
+pub fn save_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
+    settings::save(&app, &settings)
+}
+
+#[tauri::command]
+pub fn get_startup_file() -> Option<String> {
+    std::env::args().skip(1).find_map(|arg| {
+        let path = PathBuf::from(&arg);
+        if path.exists() && is_markdown_path(&path) {
+            canonicalize_existing(&path)
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+        } else {
+            None
+        }
+    })
+}
+
+fn is_external_href(href: &str) -> bool {
+    let lower = href.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+}

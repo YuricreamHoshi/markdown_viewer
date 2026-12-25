@@ -1,15 +1,31 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
+mod commands;
+mod encoding;
+mod paths;
+mod plantuml;
+mod settings;
+mod watcher;
+
+use watcher::WatchState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .manage(WatchState::new())
+        .invoke_handler(tauri::generate_handler![
+            commands::read_markdown,
+            commands::resolve_link,
+            commands::read_image_data_url,
+            commands::open_external,
+            commands::render_plantuml,
+            commands::check_plantuml_deps,
+            commands::watch_markdown,
+            commands::unwatch_markdown,
+            commands::load_settings,
+            commands::save_settings,
+            commands::get_startup_file
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
