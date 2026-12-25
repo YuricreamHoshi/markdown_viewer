@@ -37,6 +37,7 @@ const messages = {
     mermaidFailed: "Mermaid 渲染失败。下面显示源码。",
     noRecent: "没有最近文件",
     zoomReset: "重置缩放",
+    appName: "Markdown Viewer",
   },
   en: {
     open: "Open",
@@ -74,6 +75,7 @@ const messages = {
     mermaidFailed: "Mermaid rendering failed. Source is shown below.",
     noRecent: "No recent files",
     zoomReset: "Reset zoom",
+    appName: "Markdown Viewer",
   },
 } as const;
 

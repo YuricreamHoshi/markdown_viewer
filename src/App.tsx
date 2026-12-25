@@ -34,7 +34,8 @@ import type {
   ViewMode,
 } from "./types";
 import "./App.css";
-import "highlight.js/styles/github.css";
+import githubCss from "highlight.js/styles/github.css?url";
+import githubDarkCss from "highlight.js/styles/github-dark.css?url";
 
 const DEFAULT_SETTINGS: Settings = {
   lastFile: null,
@@ -232,6 +233,14 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
+    let link = document.getElementById("hljs-theme") as HTMLLinkElement | null;
+    if (!link) {
+      link = document.createElement("link");
+      link.id = "hljs-theme";
+      link.rel = "stylesheet";
+      document.head.appendChild(link);
+    }
+    link.href = theme === "dark" ? githubDarkCss : githubCss;
     void prepareMermaid(theme);
   }, [theme, language]);
 
@@ -496,85 +505,94 @@ export default function App() {
   return (
     <div className={`app-shell ${dragging ? "dragging" : ""}`}>
       <header className="toolbar">
-        <button onClick={() => void pickFile()}>{t(language, "open")}</button>
-        <button onClick={() => void goHistory(-1)} disabled={historyIndex <= 0}>
-          {t(language, "back")}
-        </button>
-        <button
-          onClick={() => void goHistory(1)}
-          disabled={historyIndex < 0 || historyIndex >= history.length - 1}
-        >
-          {t(language, "forward")}
-        </button>
-        <button onClick={() => void refresh()} disabled={!path}>
-          {t(language, "refresh")}
-        </button>
-        <button
-          onClick={() =>
-            void persist({
-              ...settings,
-              viewMode: settings.viewMode === "preview" ? "source" : "preview",
-            })
-          }
-          disabled={!path}
-        >
-          {settings.viewMode === "preview" ? t(language, "source") : t(language, "preview")}
-        </button>
-        <button
-          onClick={() =>
-            void persist({ ...settings, outlineCollapsed: !settings.outlineCollapsed })
-          }
-        >
-          {t(language, "outline")}
-        </button>
-        <label>
-          {t(language, "theme")}
-          <select
-            value={settings.theme}
-            onChange={(event) =>
-              void persist({ ...settings, theme: event.target.value as ThemePreference })
-            }
+        <div className="toolbar-left">
+          <button onClick={() => void pickFile()}>{t(language, "open")}</button>
+          <button onClick={() => void goHistory(-1)} disabled={historyIndex <= 0}>
+            {t(language, "back")}
+          </button>
+          <button
+            onClick={() => void goHistory(1)}
+            disabled={historyIndex < 0 || historyIndex >= history.length - 1}
           >
-            <option value="system">{t(language, "themeSystem")}</option>
-            <option value="light">{t(language, "themeLight")}</option>
-            <option value="dark">{t(language, "themeDark")}</option>
-          </select>
-        </label>
-        <label>
-          {t(language, "language")}
-          <select
-            value={settings.language}
-            onChange={(event) =>
+            {t(language, "forward")}
+          </button>
+          <button onClick={() => void refresh()} disabled={!path}>
+            {t(language, "refresh")}
+          </button>
+          <button
+            onClick={() =>
               void persist({
                 ...settings,
-                language: event.target.value as LanguagePreference,
+                viewMode: settings.viewMode === "preview" ? "source" : "preview",
               })
             }
+            disabled={!path}
           >
-            <option value="system">{t(language, "languageSystem")}</option>
-            <option value="zh">{t(language, "languageZh")}</option>
-            <option value="en">{t(language, "languageEn")}</option>
-          </select>
-        </label>
-        <label>
-          {t(language, "recent")}
-          <select
-            defaultValue=""
-            onChange={(event) => {
-              if (event.target.value) {
-                void openPath(event.target.value);
-                event.target.value = "";
+            {settings.viewMode === "preview" ? t(language, "source") : t(language, "preview")}
+          </button>
+          <button
+            className="toolbar-toggle"
+            aria-pressed={!settings.outlineCollapsed}
+            onClick={() =>
+              void persist({ ...settings, outlineCollapsed: !settings.outlineCollapsed })
+            }
+          >
+            {t(language, "outline")}
+          </button>
+        </div>
+        <div className="toolbar-title" title={path ?? t(language, "appName")}>
+          {path ? fileName(path) : t(language, "appName")}
+        </div>
+        <div className="toolbar-right">
+          <label>
+            {t(language, "theme")}
+            <select
+              value={settings.theme}
+              onChange={(event) =>
+                void persist({ ...settings, theme: event.target.value as ThemePreference })
               }
-            }}
-          >
-            <option value="">{recentMenu.length ? t(language, "recent") : t(language, "noRecent")}</option>
-            {recentMenu.map((item) => (
-              <option key={item} value={item}>
-                {fileName(item)}
-              </option>
-            ))}
-          </select>
-        </label>
+            >
+              <option value="system">{t(language, "themeSystem")}</option>
+              <option value="light">{t(language, "themeLight")}</option>
+              <option value="dark">{t(language, "themeDark")}</option>
+            </select>
+          </label>
+          <label>
+            {t(language, "language")}
+            <select
+              value={settings.language}
+              onChange={(event) =>
+                void persist({
+                  ...settings,
+                  language: event.target.value as LanguagePreference,
+                })
+              }
+            >
+              <option value="system">{t(language, "languageSystem")}</option>
+              <option value="zh">{t(language, "languageZh")}</option>
+              <option value="en">{t(language, "languageEn")}</option>
+            </select>
+          </label>
+          <label>
+            {t(language, "recent")}
+            <select
+              defaultValue=""
+              onChange={(event) => {
+                if (event.target.value) {
+                  void openPath(event.target.value);
+                  event.target.value = "";
+                }
+              }}
+            >
+              <option value="">{recentMenu.length ? t(language, "recent") : t(language, "noRecent")}</option>
+              {recentMenu.map((item) => (
+                <option key={item} value={item}>
+                  {fileName(item)}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
       </header>
 
       {findOpen && (
@@ -623,11 +641,14 @@ export default function App() {
         <main className="content" style={{ zoom: settings.zoom } as React.CSSProperties}>
           {!path ? (
             <div className="empty-state">
-              <h1>{t(language, "emptyTitle")}</h1>
-              <p>{t(language, "emptyHint")}</p>
+              <div className="empty-card">
+                <h1>{t(language, "emptyTitle")}</h1>
+                <p>{t(language, "emptyHint")}</p>
+                <button onClick={() => void pickFile()}>{t(language, "open")}</button>
+              </div>
             </div>
           ) : settings.viewMode === "source" ? (
-            <SourceView content={content} />
+            <SourceView content={content} theme={theme} />
           ) : (
             <div
               ref={previewRef}
@@ -639,7 +660,11 @@ export default function App() {
         </main>
       </div>
 
-      {dragging && <div className="drop-overlay">{t(language, "dropHint")}</div>}
+      {dragging && (
+        <div className="drop-overlay">
+          <div className="drop-card">{t(language, "dropHint")}</div>
+        </div>
+      )}
     </div>
   );
 }
