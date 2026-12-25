@@ -22,6 +22,14 @@ const md = new MarkdownIt({
 md.use(taskLists, { enabled: true, label: true });
 enableStrikethrough(md);
 
+const defaultValidateLink = md.validateLink.bind(md);
+md.validateLink = (url) => {
+  if (/^file:/i.test(url.trim())) {
+    return true;
+  }
+  return defaultValidateLink(url);
+};
+
 export function stripFrontMatter(source: string): string {
   if (!source.startsWith("---")) {
     return source;
@@ -41,7 +49,7 @@ export function renderMarkdown(source: string): { html: string; outline: Outline
       continue;
     }
     const inline = tokens[i + 1];
-    const text = inline?.content?.trim() || "heading";
+    const text = headingText(inline) || "heading";
     const id = uniqueSlug(text, used);
     token.attrSet("id", id);
     outline.push({
@@ -55,13 +63,24 @@ export function renderMarkdown(source: string): { html: string; outline: Outline
 }
 
 export function slugify(text: string): string {
-  return text
-    .trim()
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s-]/gu, "")
-    .replace(/\s+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "") || "heading";
+  // Match GitHub / VS Code heading anchors used by the explanation docs.
+  return (
+    text
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, "")
+      .replace(/ /g, "-") || "heading"
+  );
+}
+
+function headingText(inline: { content?: string; children?: Array<{ content?: string }> | null } | undefined): string {
+  if (!inline) {
+    return "";
+  }
+  if (inline.children?.length) {
+    return inline.children.map((child) => child.content ?? "").join("").trim();
+  }
+  return inline.content?.trim() ?? "";
 }
 
 function uniqueSlug(text: string, used: Map<string, number>): string {

@@ -22,7 +22,7 @@ pub fn resolve_href(base_file: &Path, href: &str) -> Result<PathBuf, String> {
 
     let without_hash = trimmed.split('#').next().unwrap_or(trimmed);
     let decoded = percent_decode(without_hash);
-    let candidate = PathBuf::from(&decoded);
+    let candidate = file_url_to_path(&decoded).unwrap_or_else(|| PathBuf::from(&decoded));
 
     let joined = if candidate.is_absolute() {
         candidate
@@ -40,6 +40,32 @@ pub fn resolve_href(base_file: &Path, href: &str) -> Result<PathBuf, String> {
     }
 }
 
+pub fn file_url_to_path(input: &str) -> Option<PathBuf> {
+    let lower = input.to_ascii_lowercase();
+    if !lower.starts_with("file:") {
+        return None;
+    }
+
+    let mut rest = input[5..].to_string();
+    if let Some(stripped) = rest.strip_prefix("//") {
+        rest = stripped.to_string();
+    }
+    let decoded = percent_decode(&rest);
+    let mut path = decoded.replace('/', std::path::MAIN_SEPARATOR_STR);
+
+    if cfg!(windows) {
+        let bytes = path.as_bytes();
+        if bytes.len() >= 3
+            && (bytes[0] == b'\\' || bytes[0] == b'/')
+            && bytes[2] == b':'
+        {
+            path = path[1..].to_string();
+        }
+    }
+
+    Some(PathBuf::from(path))
+}
+
 pub fn split_hash(href: &str) -> (String, Option<String>) {
     match href.split_once('#') {
         Some((path, hash)) => (
@@ -47,7 +73,7 @@ pub fn split_hash(href: &str) -> (String, Option<String>) {
             if hash.is_empty() {
                 None
             } else {
-                Some(hash.to_string())
+                Some(percent_decode(hash))
             },
         ),
         None => (href.to_string(), None),

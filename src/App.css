@@ -196,6 +196,8 @@ input {
 }
 
 .markdown-body table {
+  width: max-content;
+  max-width: none;
   border-collapse: collapse;
 }
 
@@ -203,6 +205,8 @@ input {
 .markdown-body td {
   border: 1px solid var(--border);
   padding: 6px 10px;
+  min-width: 4.5em;
+  vertical-align: top;
 }
 
 .markdown-body img,

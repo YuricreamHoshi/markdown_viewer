@@ -59,6 +59,7 @@ function systemTheme(): ResolvedTheme {
 
 export default function App() {
   const previewRef = useRef<HTMLDivElement | null>(null);
+  const pendingViewRef = useRef<{ hash?: string | null; scrollTop?: number } | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [ready, setReady] = useState(false);
   const [path, setPath] = useState<string | null>(null);
@@ -71,6 +72,7 @@ export default function App() {
   const [findQuery, setFindQuery] = useState("");
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
+  const [previewEpoch, setPreviewEpoch] = useState(0);
   const historyIndexRef = useRef(-1);
   const pathRef = useRef<string | null>(null);
   const settingsRef = useRef(settings);
@@ -106,22 +108,15 @@ export default function App() {
   }, []);
 
   const renderPreview = useCallback(
-    async (filePath: string, source: string, preserveScroll: boolean) => {
+    async (_filePath: string, source: string, preserveScroll: boolean) => {
       const previousScroll = previewRef.current?.scrollTop ?? 0;
       const rendered = renderMarkdown(source);
+      if (preserveScroll && !pendingViewRef.current?.hash) {
+        pendingViewRef.current = { scrollTop: previousScroll };
+      }
       setHtml(DOMPurify.sanitize(rendered.html, { ADD_ATTR: ["id", "checked", "disabled"] }));
       setOutline(rendered.outline);
-
-      requestAnimationFrame(async () => {
-        const root = previewRef.current;
-        if (!root) {
-          return;
-        }
-        await enhancePreview(root, filePath, language, theme);
-        if (preserveScroll) {
-          root.scrollTop = previousScroll;
-        }
-      });
+      setPreviewEpoch((value) => value + 1);
     },
     [language, theme],
   );
@@ -134,6 +129,10 @@ export default function App() {
       try {
         const file = await readMarkdown(nextPath);
         const currentScroll = previewRef.current?.scrollTop ?? 0;
+        pendingViewRef.current = {
+          hash: options?.hash,
+          scrollTop: options?.restoreScroll,
+        };
         setError(null);
         setPath(file.path);
         setContent(file.content);
@@ -169,18 +168,6 @@ export default function App() {
           });
         }
 
-        requestAnimationFrame(() => {
-          const root = previewRef.current;
-          if (!root) {
-            return;
-          }
-          if (options?.hash) {
-            const target = root.querySelector(`#${cssEscape(options.hash)}`);
-            target?.scrollIntoView();
-          } else if (typeof options?.restoreScroll === "number") {
-            root.scrollTop = options.restoreScroll;
-          }
-        });
       } catch (err) {
         setError(typeof err === "string" ? err : t(language, "openFailed"));
       }
@@ -215,6 +202,37 @@ export default function App() {
     // Initial restore only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!path || settings.viewMode !== "preview" || !html) {
+      return;
+    }
+    const root = previewRef.current;
+    if (!root) {
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      await enhancePreview(root, path, language, theme);
+      if (cancelled) {
+        return;
+      }
+      const pending = pendingViewRef.current;
+      if (!pending) {
+        return;
+      }
+      if (pending.hash) {
+        const hash = decodeURIComponent(pending.hash);
+        root.querySelector(`#${cssEscape(hash)}`)?.scrollIntoView({ block: "start" });
+      } else if (typeof pending.scrollTop === "number") {
+        root.scrollTop = pending.scrollTop;
+      }
+      pendingViewRef.current = null;
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [previewEpoch, html, path, settings.viewMode, language, theme]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -386,20 +404,41 @@ export default function App() {
       previewRef.current?.querySelector(`#${cssEscape(id)}`)?.scrollIntoView();
       return;
     }
-    if (/^(https?:|mailto:)/i.test(href)) {
-      await openExternal(href);
-      return;
+    try {
+      if (/^(https?:|mailto:)/i.test(href)) {
+        await openExternal(href);
+        return;
+      }
+      if (/^file:/i.test(href)) {
+        const resolved = await resolveLink(path, href);
+        if (!resolved.exists) {
+          setError(t(language, "missingFile"));
+          return;
+        }
+        if (resolved.isMarkdown) {
+          await openPath(resolved.path, {
+            hash: resolved.hash ? decodeURIComponent(resolved.hash) : resolved.hash,
+          });
+          return;
+        }
+        await openExternal(resolved.path);
+        return;
+      }
+      const resolved = await resolveLink(path, href);
+      if (!resolved.exists) {
+        setError(t(language, "missingFile"));
+        return;
+      }
+      if (resolved.isMarkdown) {
+        await openPath(resolved.path, {
+          hash: resolved.hash ? decodeURIComponent(resolved.hash) : resolved.hash,
+        });
+        return;
+      }
+      await openExternal(resolved.path);
+    } catch (err) {
+      setError(typeof err === "string" ? err : t(language, "openFailed"));
     }
-    const resolved = await resolveLink(path, href);
-    if (!resolved.exists) {
-      setError(t(language, "missingFile"));
-      return;
-    }
-    if (resolved.isMarkdown) {
-      await openPath(resolved.path, { hash: resolved.hash });
-      return;
-    }
-    await openExternal(resolved.path);
   };
 
   const runFind = (direction: 1 | -1) => {
