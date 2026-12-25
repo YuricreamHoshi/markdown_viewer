@@ -3,6 +3,9 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
@@ -47,16 +50,21 @@ pub fn render_svg(app: &AppHandle, source: &str) -> Result<String, String> {
     let jar = deps.jar_path.unwrap();
     let dot = deps.dot_path.unwrap();
 
-    let mut child = Command::new(&java)
-        .args(["-jar", &jar, "-tsvg", "-pipe", "-charset", "UTF-8"])
+    let mut command = Command::new(&java);
+    command
+        .args(["-Dfile.encoding=UTF-8", "-jar", &jar, "-tsvg", "-pipe", "-charset", "UTF-8"])
         .env("GRAPHVIZ_DOT", &dot)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+
+    let mut child = command
         .spawn()
         .map_err(|err| format!("无法启动 PlantUML: {err}"))?;
 
-    if let Some(stdin) = child.stdin.as_mut() {
+    if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(normalize_source(source).as_bytes())
             .map_err(|err| format!("无法写入 PlantUML 源码: {err}"))?;
@@ -67,8 +75,12 @@ pub fn render_svg(app: &AppHandle, source: &str) -> Result<String, String> {
         .map_err(|err| format!("PlantUML 执行失败: {err}"))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("PlantUML 渲染失败: {stderr}"));
+        let stderr = decode_os_output(&output.stderr);
+        let stdout = decode_os_output(&output.stdout);
+        return Err(format!(
+            "PlantUML 渲染失败 (code {:?}): {stderr} {stdout}",
+            output.status.code()
+        ));
     }
 
     let svg = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -76,6 +88,14 @@ pub fn render_svg(app: &AppHandle, source: &str) -> Result<String, String> {
         return Err("PlantUML 没有输出图像".into());
     }
     Ok(svg)
+}
+
+fn decode_os_output(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.trim().to_string();
+    }
+    let (text, _, _) = encoding_rs::GBK.decode(bytes);
+    text.trim().to_string()
 }
 
 fn normalize_source(source: &str) -> String {
@@ -122,16 +142,16 @@ fn find_dot() -> Option<PathBuf> {
 fn find_jar(app: &AppHandle) -> Option<PathBuf> {
     let mut candidates = Vec::new();
 
-    if let Ok(resource_dir) = app.path().resource_dir() {
-        candidates.push(resource_dir.join("plantuml.jar"));
-        candidates.push(resource_dir.join("resources").join("plantuml.jar"));
-    }
-
     candidates.push(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("resources")
             .join("plantuml.jar"),
     );
+
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        candidates.push(resource_dir.join("plantuml.jar"));
+        candidates.push(resource_dir.join("resources").join("plantuml.jar"));
+    }
 
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
