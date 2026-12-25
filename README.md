@@ -6,6 +6,12 @@
 
 需要 Node.js、pnpm、Rust、Java，以及 Graphviz（PlantUML 渲染）。
 
+PlantUML 使用仓库内 `src-tauri/resources/plantuml.jar`。Graphviz 需安装到本机，Windows 可用：
+
+```bash
+winget install --id Graphviz.Graphviz --exact
+```
+
 ```bash
 pnpm install
 pnpm tauri dev
