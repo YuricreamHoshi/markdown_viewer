@@ -31,8 +31,7 @@ pub struct ResolvedLink {
     pub is_markdown: bool,
 }
 
-#[tauri::command]
-pub fn read_markdown(path: String) -> Result<MarkdownFile, String> {
+fn read_markdown_sync(path: String) -> Result<MarkdownFile, String> {
     let file_path = PathBuf::from(&path);
     if !is_markdown_path(&file_path) {
         return Err("只支持打开 .md 或 .markdown 文件".into());
@@ -45,6 +44,13 @@ pub fn read_markdown(path: String) -> Result<MarkdownFile, String> {
         content,
         encoding: encoding.into(),
     })
+}
+
+#[tauri::command]
+pub async fn read_markdown(path: String) -> Result<MarkdownFile, String> {
+    tauri::async_runtime::spawn_blocking(move || read_markdown_sync(path))
+        .await
+        .map_err(|err| format!("读取文件任务失败: {err}"))?
 }
 
 #[tauri::command]
@@ -77,8 +83,7 @@ pub fn resolve_link(base_file: String, href: String) -> Result<ResolvedLink, Str
     })
 }
 
-#[tauri::command]
-pub fn read_image_data_url(base_file: String, href: String) -> Result<String, String> {
+fn read_image_data_url_sync(base_file: String, href: String) -> Result<String, String> {
     if is_external_href(&href) {
         return Ok(href);
     }
@@ -87,6 +92,13 @@ pub fn read_image_data_url(base_file: String, href: String) -> Result<String, St
     let mime = mime_from_path(&resolved);
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok(format!("data:{mime};base64,{encoded}"))
+}
+
+#[tauri::command]
+pub async fn read_image_data_url(base_file: String, href: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || read_image_data_url_sync(base_file, href))
+        .await
+        .map_err(|err| format!("读取图片任务失败: {err}"))?
 }
 
 #[tauri::command]
@@ -103,13 +115,24 @@ pub fn open_external(app: AppHandle, target: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn render_plantuml(app: AppHandle, source: String) -> Result<String, String> {
-    plantuml::render_svg(&app, &source)
+pub async fn render_plantuml(app: AppHandle, source: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || plantuml::render_svg(&app, &source))
+        .await
+        .map_err(|err| format!("PlantUML 任务失败: {err}"))?
 }
 
 #[tauri::command]
-pub fn check_plantuml_deps(app: AppHandle) -> PlantumlDeps {
-    plantuml::check_deps(&app)
+pub async fn check_plantuml_deps(app: AppHandle) -> PlantumlDeps {
+    tauri::async_runtime::spawn_blocking(move || plantuml::check_deps(&app))
+        .await
+        .unwrap_or(PlantumlDeps {
+            java: false,
+            graphviz: false,
+            jar: false,
+            java_path: None,
+            dot_path: None,
+            jar_path: None,
+        })
 }
 
 #[tauri::command]

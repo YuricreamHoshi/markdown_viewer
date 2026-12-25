@@ -1,6 +1,6 @@
 import MarkdownIt from "markdown-it";
 import taskLists from "markdown-it-task-lists";
-import hljs from "highlight.js";
+import hljs from "highlight.js/lib/common";
 import type { OutlineItem } from "./types";
 
 const md = new MarkdownIt({
@@ -28,6 +28,20 @@ md.validateLink = (url) => {
     return true;
   }
   return defaultValidateLink(url);
+};
+
+const defaultFence =
+  md.renderer.rules.fence ??
+  ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+
+md.renderer.rules.fence = (tokens, idx, options, env, self) => {
+  const lang = tokens[idx].info.trim().split(/\s+/g)[0]?.toLowerCase() ?? "";
+  if (lang === "mermaid" || lang === "plantuml" || lang === "puml") {
+    const type = lang === "mermaid" ? "mermaid" : "plantuml";
+    const source = md.utils.escapeHtml(tokens[idx].content);
+    return `<div class="diagram diagram-placeholder" data-diagram-type="${type}"><div class="diagram-pending"></div><pre class="diagram-source">${source}</pre></div>\n`;
+  }
+  return defaultFence(tokens, idx, options, env, self);
 };
 
 export function stripFrontMatter(source: string): string {

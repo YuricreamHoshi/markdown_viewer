@@ -5,21 +5,23 @@ import { LogicalSize } from "@tauri-apps/api/dpi";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import DOMPurify from "dompurify";
-import mermaid from "mermaid";
 import {
-  checkPlantumlDeps,
   getStartupFile,
   loadSettings,
   openExternal,
-  readImageDataUrl,
   readMarkdown,
-  renderPlantuml,
   resolveLink,
   saveSettings,
   unwatchMarkdown,
   watchMarkdown,
 } from "./api";
 import { SourceView } from "./components/SourceView";
+import {
+  loadPreviewImages,
+  prepareMermaid,
+  renderMermaidDiagrams,
+  renderPlantumlDiagrams,
+} from "./diagrams";
 import { resolveLanguage, t } from "./i18n";
 import { renderMarkdown } from "./markdown";
 import type {
@@ -57,9 +59,25 @@ function systemTheme(): ResolvedTheme {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
+function applyPendingView(
+  root: HTMLElement,
+  pending: { hash?: string | null; scrollTop?: number } | null,
+) {
+  if (!pending) {
+    return;
+  }
+  if (pending.hash) {
+    const hash = decodeURIComponent(pending.hash);
+    root.querySelector(`#${cssEscape(hash)}`)?.scrollIntoView({ block: "start" });
+  } else if (typeof pending.scrollTop === "number") {
+    root.scrollTop = pending.scrollTop;
+  }
+}
+
 export default function App() {
   const previewRef = useRef<HTMLDivElement | null>(null);
   const pendingViewRef = useRef<{ hash?: string | null; scrollTop?: number } | null>(null);
+  const enhanceGenerationRef = useRef(0);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [ready, setReady] = useState(false);
   const [path, setPath] = useState<string | null>(null);
@@ -107,19 +125,20 @@ export default function App() {
     await getCurrentWindow().setTitle(title);
   }, []);
 
-  const renderPreview = useCallback(
-    async (_filePath: string, source: string, preserveScroll: boolean) => {
-      const previousScroll = previewRef.current?.scrollTop ?? 0;
-      const rendered = renderMarkdown(source);
-      if (preserveScroll && !pendingViewRef.current?.hash) {
-        pendingViewRef.current = { scrollTop: previousScroll };
-      }
-      setHtml(DOMPurify.sanitize(rendered.html, { ADD_ATTR: ["id", "checked", "disabled"] }));
-      setOutline(rendered.outline);
-      setPreviewEpoch((value) => value + 1);
-    },
-    [language, theme],
-  );
+  const applyMarkdown = useCallback((source: string, preserveScroll: boolean) => {
+    const previousScroll = previewRef.current?.scrollTop ?? 0;
+    const rendered = renderMarkdown(source);
+    if (preserveScroll && !pendingViewRef.current?.hash) {
+      pendingViewRef.current = { scrollTop: previousScroll };
+    }
+    setHtml(
+      DOMPurify.sanitize(rendered.html, {
+        ADD_ATTR: ["id", "checked", "disabled", "data-diagram-type"],
+      }),
+    );
+    setOutline(rendered.outline);
+    setPreviewEpoch((value) => value + 1);
+  }, []);
 
   const openPath = useCallback(
     async (
@@ -131,12 +150,12 @@ export default function App() {
         const currentScroll = previewRef.current?.scrollTop ?? 0;
         pendingViewRef.current = {
           hash: options?.hash,
-          scrollTop: options?.restoreScroll,
+          scrollTop: options?.restoreScroll ?? (options?.hash ? undefined : 0),
         };
         setError(null);
         setPath(file.path);
         setContent(file.content);
-        await renderPreview(file.path, file.content, false);
+        applyMarkdown(file.content, false);
         await watchMarkdown(file.path);
         await updateTitle(file.path);
 
@@ -167,26 +186,34 @@ export default function App() {
             return nextHistory;
           });
         }
-
       } catch (err) {
         setError(typeof err === "string" ? err : t(language, "openFailed"));
       }
     },
-    [language, persist, renderPreview, updateTitle],
+    [applyMarkdown, language, persist, updateTitle],
   );
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      const mermaidWarmup = prepareMermaid(systemTheme());
       const loaded = await loadSettings().catch(() => DEFAULT_SETTINGS);
       if (cancelled) {
         return;
       }
-      setSettings({ ...DEFAULT_SETTINGS, ...loaded });
+      const nextSettings = { ...DEFAULT_SETTINGS, ...loaded };
+      setSettings(nextSettings);
       if (loaded.window) {
         const win = getCurrentWindow();
         await win.setSize(new LogicalSize(loaded.window.width, loaded.window.height));
       }
+      const resolvedTheme: ResolvedTheme =
+        nextSettings.theme === "system" ? systemTheme() : nextSettings.theme;
+      await Promise.all([mermaidWarmup, prepareMermaid(resolvedTheme)]);
+      if (cancelled) {
+        return;
+      }
+      setReady(true);
       const startup = await getStartupFile();
       const initial = startup || loaded.lastFile;
       if (initial) {
@@ -194,7 +221,6 @@ export default function App() {
       } else {
         await updateTitle(null);
       }
-      setReady(true);
     })();
     return () => {
       cancelled = true;
@@ -204,48 +230,51 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!path || settings.viewMode !== "preview" || !html) {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
+    void prepareMermaid(theme);
+  }, [theme, language]);
+
+  useEffect(() => {
+    if (!ready || !path || settings.viewMode !== "preview" || !html) {
       return;
     }
     const root = previewRef.current;
     if (!root) {
       return;
     }
+
+    const generation = enhanceGenerationRef.current + 1;
+    enhanceGenerationRef.current = generation;
+    const isCurrent = () => enhanceGenerationRef.current === generation;
+    const pending = pendingViewRef.current;
+
+    applyPendingView(root, pending);
+
     let cancelled = false;
     (async () => {
-      await enhancePreview(root, path, language, theme);
-      if (cancelled) {
+      const imagesDone = loadPreviewImages(root, path, isCurrent);
+      const mermaidDone = renderMermaidDiagrams(root, theme, language, isCurrent);
+      const plantumlDone = renderPlantumlDiagrams(root, language, isCurrent);
+
+      await mermaidDone;
+      if (cancelled || !isCurrent()) {
         return;
       }
-      const pending = pendingViewRef.current;
-      if (!pending) {
+      applyPendingView(root, pendingViewRef.current);
+
+      await Promise.all([imagesDone, plantumlDone]);
+      if (cancelled || !isCurrent()) {
         return;
       }
-      if (pending.hash) {
-        const hash = decodeURIComponent(pending.hash);
-        root.querySelector(`#${cssEscape(hash)}`)?.scrollIntoView({ block: "start" });
-      } else if (typeof pending.scrollTop === "number") {
-        root.scrollTop = pending.scrollTop;
-      }
+      applyPendingView(root, pendingViewRef.current);
       pendingViewRef.current = null;
     })();
+
     return () => {
       cancelled = true;
     };
-  }, [previewEpoch, html, path, settings.viewMode, language, theme]);
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: "strict",
-      theme: theme === "dark" ? "dark" : "default",
-    });
-    if (path && content && settings.viewMode === "preview") {
-      void renderPreview(path, content, true);
-    }
-  }, [theme, language, path, content, settings.viewMode, renderPreview]);
+  }, [ready, previewEpoch, html, path, settings.viewMode, language, theme]);
 
   useEffect(() => {
     const unlistenPromise = listen<string>("markdown-changed", async () => {
@@ -256,7 +285,7 @@ export default function App() {
       try {
         const file = await readMarkdown(current);
         setContent(file.content);
-        await renderPreview(file.path, file.content, true);
+        applyMarkdown(file.content, true);
       } catch (err) {
         setError(typeof err === "string" ? err : t(language, "openFailed"));
       }
@@ -264,7 +293,7 @@ export default function App() {
     return () => {
       void unlistenPromise.then((unlisten) => unlisten());
     };
-  }, [language, renderPreview]);
+  }, [applyMarkdown, language]);
 
   useEffect(() => {
     const unlistenPromise = getCurrentWebview().onDragDropEvent((event) => {
@@ -615,72 +644,6 @@ export default function App() {
   );
 }
 
-async function enhancePreview(
-  root: HTMLElement,
-  filePath: string,
-  language: "zh" | "en",
-  theme: ResolvedTheme,
-) {
-  const images = Array.from(root.querySelectorAll("img"));
-  await Promise.all(
-    images.map(async (image) => {
-      const src = image.getAttribute("src");
-      if (!src || /^(https?:|data:)/i.test(src)) {
-        return;
-      }
-      try {
-        image.src = await readImageDataUrl(filePath, src);
-      } catch {
-        image.alt = image.alt || src;
-      }
-    }),
-  );
-
-  const mermaidNodes = Array.from(
-    root.querySelectorAll("code.language-mermaid"),
-  ) as HTMLElement[];
-  for (const [index, node] of mermaidNodes.entries()) {
-    const source = node.textContent || "";
-    const container = document.createElement("div");
-    container.className = "diagram mermaid-diagram";
-    try {
-      const id = `mermaid-${Date.now()}-${index}`;
-      const { svg } = await mermaid.render(id, source);
-      container.innerHTML = svg;
-    } catch (err) {
-      container.innerHTML = `<pre>${escapeHtml(source)}</pre><p>${escapeHtml(String(err))}</p>`;
-    }
-    node.parentElement?.replaceWith(container);
-  }
-
-  const deps = await checkPlantumlDeps();
-  const plantumlNodes = Array.from(
-    root.querySelectorAll("code.language-plantuml, code.language-puml"),
-  ) as HTMLElement[];
-  for (const node of plantumlNodes) {
-    const source = node.textContent || "";
-    const container = document.createElement("div");
-    container.className = "diagram plantuml-diagram";
-    if (!deps.jar || !deps.java || !deps.graphviz) {
-      const reason = !deps.jar
-        ? t(language, "plantumlJar")
-        : !deps.java
-          ? t(language, "plantumlJava")
-          : t(language, "plantumlGraphviz");
-      container.innerHTML = `<p class="diagram-error">${escapeHtml(reason)}</p><pre>${escapeHtml(source)}</pre>`;
-    } else {
-      try {
-        container.innerHTML = await renderPlantuml(source);
-      } catch (err) {
-        container.innerHTML = `<p class="diagram-error">${escapeHtml(t(language, "plantumlFailed"))}</p><pre>${escapeHtml(source)}</pre><p>${escapeHtml(String(err))}</p>`;
-      }
-    }
-    node.parentElement?.replaceWith(container);
-  }
-
-  root.dataset.theme = theme;
-}
-
 function clampZoom(value: number) {
   return Math.min(2.5, Math.max(0.6, Number(value.toFixed(2))));
 }
@@ -690,11 +653,4 @@ function cssEscape(value: string) {
     return CSS.escape(value);
   }
   return value.replace(/"/g, '\\"');
-}
-
-function escapeHtml(value: string) {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
 }

@@ -219,8 +219,41 @@ input {
   overflow: auto;
 }
 
+.diagram-placeholder {
+  min-height: 140px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--code-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.diagram-pending {
+  width: 36px;
+  height: 36px;
+  border: 3px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: diagram-spin 0.8s linear infinite;
+}
+
+.diagram-source {
+  display: none;
+}
+
+.diagram-failed pre:not(.diagram-source) {
+  display: block;
+}
+
 .diagram-error {
   color: #cf222e;
+}
+
+@keyframes diagram-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .drop-overlay {
