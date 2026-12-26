@@ -205,7 +205,9 @@ pub fn load_settings(app: AppHandle) -> Result<Settings, String> {
 
 #[tauri::command]
 pub fn save_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
-    settings::save(&app, &settings)
+    settings::save(&app, &settings).inspect_err(|err| {
+        eprintln!("save_settings failed: {err}");
+    })
 }
 
 #[tauri::command]

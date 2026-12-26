@@ -61,6 +61,7 @@ import {
   DEFAULT_SETTINGS,
   LINE_SPACING,
   migrateSettings,
+  sanitizeSettings,
   READING_WIDTH_PX,
 } from "./settings";
 import { isTypingTarget, shortcutHint } from "./shortcuts";
@@ -312,18 +313,20 @@ export default function App() {
   const persist = useCallback(
     function save(next: Settings, exiting = false): Promise<boolean> {
       if (!sessionReadyRef.current || (closingRef.current && !exiting)) return Promise.resolve(false);
-      setSettings(next);
-      settingsRef.current = next;
+      const snapshot = sanitizeSettings(next);
+      setSettings(snapshot);
+      settingsRef.current = snapshot;
       // Window events, preferences and reading progress share one settings file.
       writeQueue.current = writeQueue.current.then(async () => {
         try {
-          await saveSettings(next);
+          await saveSettings(snapshot);
           setToasts((prev) => prev.some((toast) => toast.key === "save-failed")
             ? prev.filter((toast) => toast.key !== "save-failed") : prev);
           return true;
-        } catch {
+        } catch (error) {
+          console.error("save_settings failed", error);
           if (!closingRef.current) {
-            const locale = resolveLanguage(next.language);
+            const locale = resolveLanguage(snapshot.language);
             pushToast("error", t(locale, "saveFailed"), [
               { label: t(locale, "retrySave"), onClick: () => void save(snapshotSession()) },
             ], "save-failed");

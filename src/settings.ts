@@ -1,5 +1,5 @@
-import { emptySession, migrateSession, toSessionTab } from "./session";
-import type { LineSpacing, ReadingWidth, Settings } from "./types";
+import { emptySession, migrateSession, normalizePosition, toSessionTab } from "./session";
+import type { LineSpacing, ReadingWidth, SessionTab, Settings, WindowState } from "./types";
 
 export const DEFAULT_SETTINGS: Settings = {
   lastFile: null,
@@ -82,4 +82,51 @@ export function migrateSettings(loaded: Partial<Settings> & { zoom?: number }): 
 
 function paneWidth(value: number | undefined, fallback: number) {
   return value !== undefined && Number.isFinite(value) ? Math.max(180, Math.min(420, value)) : fallback;
+}
+
+export function sanitizeSettings(settings: Settings): Settings {
+  return {
+    ...settings,
+    fontScale: clampFontScale(settings.fontScale),
+    filesWidth: paneWidth(settings.filesWidth, DEFAULT_SETTINGS.filesWidth),
+    outlineWidth: paneWidth(settings.outlineWidth, DEFAULT_SETTINGS.outlineWidth),
+    window: sanitizeWindow(settings.window),
+    session: settings.session
+      ? {
+          ...settings.session,
+          tabs: settings.session.tabs.map(sanitizeTab),
+          closedTabs: settings.session.closedTabs.map(sanitizeTab),
+        }
+      : settings.session,
+  };
+}
+
+function sanitizeWindow(window: WindowState | null): WindowState | null {
+  if (!window) return null;
+  if (!Number.isFinite(window.width) || !Number.isFinite(window.height)) return null;
+  return {
+    width: window.width,
+    height: window.height,
+    x: Number.isFinite(window.x) ? window.x : null,
+    y: Number.isFinite(window.y) ? window.y : null,
+    maximized: Boolean(window.maximized),
+  };
+}
+
+function sanitizeTab(tab: SessionTab): SessionTab {
+  const viewMode = tab.viewMode === "source" ? "source" : "preview";
+  return {
+    ...tab,
+    viewMode,
+    heading: typeof tab.heading === "string" ? tab.heading : null,
+    position: normalizePosition(tab.position, viewMode),
+    history: Array.isArray(tab.history)
+      ? tab.history.map((entry) => ({
+          path: entry.path,
+          hash: typeof entry.hash === "string" ? entry.hash : null,
+          position: normalizePosition(entry.position, entry.position?.mode === "source" ? "source" : "preview"),
+        }))
+      : [],
+    historyIndex: Number.isSafeInteger(tab.historyIndex) ? tab.historyIndex : -1,
+  };
 }

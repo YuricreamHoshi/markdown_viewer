@@ -27,7 +27,7 @@ export function toSessionTab({ id, path, heading, viewMode, position, history, h
   return { id, path, heading, viewMode, position, history, historyIndex };
 }
 
-function normalizePosition(position: ReadingPosition | undefined, mode: ViewMode): ReadingPosition {
+export function normalizePosition(position: ReadingPosition | undefined, mode: ViewMode): ReadingPosition {
   return {
     mode,
     headingId: typeof position?.headingId === "string" ? position.headingId : null,

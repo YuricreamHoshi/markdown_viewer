@@ -114,7 +114,7 @@ impl Default for Settings {
 }
 
 pub fn load(app: &AppHandle) -> Result<Settings, String> {
-    load_file(&settings_path(app)?)
+    load_file(&readable_settings_path(app)?)
 }
 
 fn load_file(path: &Path) -> Result<Settings, String> {
@@ -128,9 +128,9 @@ fn load_file(path: &Path) -> Result<Settings, String> {
 }
 
 pub fn save(app: &AppHandle, settings: &Settings) -> Result<(), String> {
-    let path = settings_path(app)?;
+    let path = writable_settings_path(app)?;
     let raw = serde_json::to_vec_pretty(settings).map_err(|err| err.to_string())?;
-    write_settings(&path, &raw).map_err(|err| format!("无法保存设置: {err}"))
+    write_settings(&path, &raw).map_err(|err| format!("无法保存设置: {err} ({})", path.display()))
 }
 
 // Publish a complete snapshot in one rename. A failed write keeps the last good
@@ -138,7 +138,9 @@ pub fn save(app: &AppHandle, settings: &Settings) -> Result<(), String> {
 fn write_settings(path: &Path, raw: &[u8]) -> io::Result<()> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent).map_err(|err| {
+            io::Error::new(err.kind(), format!("create dir {}: {err}", parent.display()))
+        })?;
     }
     let (temp, mut file) = loop {
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -146,16 +148,90 @@ fn write_settings(path: &Path, raw: &[u8]) -> io::Result<()> {
         match fs::File::create_new(&temp) {
             Ok(file) => break (temp, file),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
+            Err(e) => {
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!("create temp {}: {e}", temp.display()),
+                ));
+            }
         }
     };
     let result = file.write_all(raw).and_then(|()| file.sync_all());
     drop(file);
-    let result = result.and_then(|()| fs::rename(&temp, path));
+    let result = result.and_then(|()| replace_file(&temp, path));
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+fn replace_file(temp: &Path, path: &Path) -> io::Result<()> {
+    match fs::rename(temp, path) {
+        Ok(()) => Ok(()),
+        Err(err) if path.exists() => {
+            // Windows can deny a rename over an existing file. ReplaceFile keeps
+            // the previous snapshot until the new one is in place.
+            replace_existing(temp, path).map_err(|replace_err| {
+                io::Error::new(
+                    replace_err.kind(),
+                    format!(
+                        "rename {} -> {}: {err}; replace failed: {replace_err}",
+                        temp.display(),
+                        path.display()
+                    ),
+                )
+            })
+        }
+        Err(err) => Err(io::Error::new(
+            err.kind(),
+            format!("rename {} -> {}: {err}", temp.display(), path.display()),
+        )),
+    }
+}
+
+#[cfg(windows)]
+fn replace_existing(temp: &Path, path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    let replaced = wide(path);
+    let replacement = wide(temp);
+    let ok = unsafe {
+        ReplaceFileW(
+            replaced.as_ptr(),
+            replacement.as_ptr(),
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn ReplaceFileW(
+        lp_replaced_file_name: *const u16,
+        lp_replacement_file_name: *const u16,
+        lp_backup_file_name: *const u16,
+        dw_replace_flags: u32,
+        lp_exclude: *mut core::ffi::c_void,
+        lp_reserved: *mut core::ffi::c_void,
+    ) -> i32;
+}
+
+#[cfg(not(windows))]
+fn replace_existing(temp: &Path, path: &Path) -> io::Result<()> {
+    fs::rename(temp, path)
 }
 
 fn migrate_and_parse(raw: &str) -> Result<Settings, String> {
@@ -278,7 +354,36 @@ fn same_path(a: &str, b: &str) -> bool {
     }
 }
 
-fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
+fn readable_settings_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let primary = primary_settings_path(app)?;
+    let newest_fallback = newest_existing_fallback();
+    if let Some(fallback) = newest_fallback {
+        if !primary.exists() || newer_file(&fallback, &primary) || !directory_writable(primary.parent()) {
+            return Ok(fallback);
+        }
+    }
+    Ok(primary)
+}
+
+fn writable_settings_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let primary = primary_settings_path(app)?;
+    if directory_writable(primary.parent()) {
+        return Ok(primary);
+    }
+    let fallback = fallback_settings_path()
+        .ok_or_else(|| "无法定位可写的设置目录".to_string())?;
+    if let Some(parent) = fallback.parent() {
+        fs::create_dir_all(parent).map_err(|err| format!("无法创建设置目录: {err}"))?;
+    }
+    if !fallback.exists() {
+        if let Some(seed) = newest_existing_snapshot(&primary) {
+            fs::copy(&seed, &fallback).map_err(|err| format!("无法迁移设置: {err}"))?;
+        }
+    }
+    Ok(fallback)
+}
+
+fn primary_settings_path(app: &AppHandle) -> Result<PathBuf, String> {
     // Development smoke tests can use a disposable session without overwriting
     // the user's real reading history. Release builds always use app data.
     #[cfg(debug_assertions)]
@@ -295,9 +400,91 @@ fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|err| format!("无法定位设置目录: {err}"))
 }
 
+fn fallback_dirs() -> Vec<PathBuf> {
+    // Keep the fallback independent of the debug executable path. `tauri dev`
+    // may launch either the project target or a sandbox cargo target.
+    let mut dirs = vec![std::env::temp_dir().join("com.markdownviewer.app")];
+    if let Ok(exe) = std::env::current_exe() {
+        let exe = dunce::canonicalize(&exe).unwrap_or(exe);
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.join("session-data"));
+        }
+    }
+    #[cfg(debug_assertions)]
+    dirs.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("debug")
+            .join("session-data"),
+    );
+    dirs
+}
+
+fn fallback_settings_path() -> Option<PathBuf> {
+    fallback_dirs()
+        .into_iter()
+        .find(|dir| directory_writable(Some(dir)))
+        .map(|dir| dir.join("settings.json"))
+}
+
+fn fallback_settings_candidates() -> Vec<PathBuf> {
+    fallback_dirs()
+        .into_iter()
+        .map(|dir| dir.join("settings.json"))
+        .collect()
+}
+
+fn newest_existing_fallback() -> Option<PathBuf> {
+    fallback_settings_candidates()
+        .into_iter()
+        .filter(|path| path.exists())
+        .max_by(|left, right| {
+            let left_time = fs::metadata(left).and_then(|meta| meta.modified()).ok();
+            let right_time = fs::metadata(right).and_then(|meta| meta.modified()).ok();
+            left_time.cmp(&right_time)
+        })
+}
+
+fn newest_existing_snapshot(primary: &Path) -> Option<PathBuf> {
+    let mut paths = fallback_settings_candidates();
+    paths.push(primary.to_path_buf());
+    paths
+        .into_iter()
+        .filter(|path| path.exists())
+        .max_by(|left, right| {
+            let left_time = fs::metadata(left).and_then(|meta| meta.modified()).ok();
+            let right_time = fs::metadata(right).and_then(|meta| meta.modified()).ok();
+            left_time.cmp(&right_time)
+        })
+}
+
+fn directory_writable(dir: Option<&Path>) -> bool {
+    let Some(dir) = dir else {
+        return false;
+    };
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".write-probe-{}", std::process::id()));
+    match fs::File::create_new(&probe) {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => true,
+        Err(_) => false,
+    }
+}
+
+fn newer_file(left: &Path, right: &Path) -> bool {
+    let left_time = fs::metadata(left).and_then(|meta| meta.modified()).ok();
+    let right_time = fs::metadata(right).and_then(|meta| meta.modified()).ok();
+    matches!((left_time, right_time), (Some(left_time), Some(right_time)) if left_time > right_time)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{load_file, migrate_and_parse, write_settings};
+    use super::{load_file, migrate_and_parse, write_settings, Settings};
     use std::fs;
 
     #[test]
@@ -391,6 +578,61 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn detects_a_writable_settings_directory() {
+        let dir = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(format!("md-viewer-writable-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(super::directory_writable(Some(&dir)));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn accepts_frontend_session_payload_with_integer_positions() {
+        let raw = r#"{
+            "lastFile":"H:/docs/a.md",
+            "theme":"light",
+            "language":"system",
+            "fontScale":0.8,
+            "outlineCollapsed":false,
+            "filesCollapsed":false,
+            "outlineWidth":248,
+            "filesWidth":240,
+            "sidebarMode":"outline",
+            "invertFigures":false,
+            "viewMode":"preview",
+            "recentFiles":["H:/docs/a.md"],
+            "openTabs":["H:/docs/a.md"],
+            "window":{"width":1200.67,"height":764.67,"x":314.67,"y":76.67,"maximized":false},
+            "readingWidth":"standard",
+            "lineSpacing":"standard",
+            "findCaseSensitive":false,
+            "findWholeWord":false,
+            "figureFit":true,
+            "codeWrap":false,
+            "session":{
+                "version":2,
+                "tabs":[{
+                    "id":"tab-1",
+                    "path":"H:/docs/a.md",
+                    "heading":"目录跳转",
+                    "viewMode":"preview",
+                    "position":{"mode":"preview","headingId":"目录跳转","sourceLine":14,"blockKey":"LI-fe3aoa","blockOffset":16.35,"scrollTop":204.67},
+                    "history":[],
+                    "historyIndex":-1
+                }],
+                "activeTabId":"tab-1",
+                "activationOrder":["tab-1"],
+                "closedTabs":[]
+            }
+        }"#;
+        let settings: Settings = serde_json::from_str(raw).expect("frontend payload");
+        assert_eq!(settings.session.unwrap().tabs[0].history_index, -1);
     }
 
     #[test]
