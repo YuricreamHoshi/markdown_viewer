@@ -1,21 +1,18 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tauri::{AppHandle, Emitter};
 
 pub struct WatchState {
     watcher: Mutex<Option<RecommendedWatcher>>,
-    current: Mutex<Vec<PathBuf>>,
 }
 
 impl WatchState {
     pub fn new() -> Self {
         Self {
             watcher: Mutex::new(None),
-            current: Mutex::new(Vec::new()),
         }
     }
 }
@@ -25,72 +22,104 @@ pub fn watch_files(app: AppHandle, state: &WatchState, paths: Vec<PathBuf>) -> R
         return unwatch(state);
     }
 
-    let targets = paths.clone();
-    let emit_handle = app.clone();
-    let last_emit = Mutex::new(Instant::now() - Duration::from_secs(1));
+    let dirs = watch_dirs(&paths)?;
+    // Identify the owning document even when an image changed. This also lets
+    // a newly selected tab discard an event queued by its predecessor.
+    let document = paths[0].to_string_lossy().into_owned();
 
-    let mut watcher = notify::recommended_watcher(move |result: Result<notify::Event, notify::Error>| {
-        let Ok(event) = result else {
-            return;
-        };
-        if !matches!(
-            event.kind,
-            EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_) | EventKind::Any
-        ) {
-            return;
-        }
-        let Some(changed) = event
-            .paths
-            .iter()
-            .find(|changed| targets.iter().any(|target| same_file(changed, target)))
-        else {
-            return;
-        };
-        if let Ok(mut last) = last_emit.lock() {
-            if last.elapsed() < Duration::from_millis(200) {
+    let mut watcher =
+        notify::recommended_watcher(move |result: Result<notify::Event, notify::Error>| {
+            let Ok(event) = result else {
+                return;
+            };
+            if !matches!(
+                event.kind,
+                EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_) | EventKind::Any
+            ) {
                 return;
             }
-            *last = Instant::now();
-        }
-        let _ = emit_handle.emit("markdown-changed", changed.to_string_lossy().to_string());
-    })
-    .map_err(|err| format!("无法创建文件监视器: {err}"))?;
+            if event
+                .paths
+                .iter()
+                .any(|changed| paths.iter().any(|target| same_file(changed, target)))
+            {
+                // The frontend coalesces the entire rename/write burst after the last event.
+                let _ = app.emit("markdown-changed", &document);
+            }
+        })
+        .map_err(|err| format!("无法创建文件监视器: {err}"))?;
 
-    let mut dirs = HashSet::new();
-    for path in &paths {
-        let watch_dir = path
-            .parent()
-            .map(PathBuf::from)
-            .ok_or_else(|| "无法监视该文件".to_string())?;
-        dirs.insert(watch_dir);
-    }
     for dir in dirs {
         watcher
             .watch(&dir, RecursiveMode::NonRecursive)
             .map_err(|err| format!("无法监视文件: {err}"))?;
     }
 
-    *state.watcher.lock().map_err(|_| "监视器锁定失败".to_string())? = Some(watcher);
-    *state.current.lock().map_err(|_| "监视器锁定失败".to_string())? = paths;
+    *state
+        .watcher
+        .lock()
+        .map_err(|_| "监视器锁定失败".to_string())? = Some(watcher);
     Ok(())
 }
 
-fn same_file(left: &PathBuf, right: &PathBuf) -> bool {
+fn watch_dirs(paths: &[PathBuf]) -> Result<HashSet<PathBuf>, String> {
+    let document_dir = paths
+        .first()
+        .and_then(|p| p.parent())
+        .ok_or_else(|| "无法监视该文件".to_string())?;
+    let mut dirs = HashSet::from([document_dir.to_owned()]);
+    // Broken image links must not disable updates for the document itself.
+    dirs.extend(
+        paths
+            .iter()
+            .skip(1)
+            .filter_map(|p| p.parent())
+            .filter(|dir| dir.is_dir())
+            .map(Path::to_owned),
+    );
+    Ok(dirs)
+}
+
+fn same_file(left: &Path, right: &Path) -> bool {
     if left == right {
+        return true;
+    }
+    if cfg!(windows) && left.as_os_str().eq_ignore_ascii_case(right.as_os_str()) {
         return true;
     }
     match (dunce::canonicalize(left), dunce::canonicalize(right)) {
         (Ok(a), Ok(b)) => a == b,
-        _ => left.file_name() == right.file_name(),
+        _ => false,
     }
 }
 
 pub fn unwatch(state: &WatchState) -> Result<(), String> {
-    *state.watcher.lock().map_err(|_| "监视器锁定失败".to_string())? = None;
-    state
-        .current
+    *state
+        .watcher
         .lock()
-        .map_err(|_| "监视器锁定失败".to_string())?
-        .clear();
+        .map_err(|_| "监视器锁定失败".to_string())? = None;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_resource_directory_does_not_break_document_watch() {
+        let dir = std::env::current_dir().unwrap();
+        let dirs = watch_dirs(&[
+            dir.join("readme.md"),
+            dir.join("no-such-image-folder/test.svg"),
+        ])
+        .unwrap();
+        assert_eq!(dirs, HashSet::from([dir]));
+    }
+
+    #[test]
+    fn a_removed_file_matches_only_the_original_location() {
+        let target = Path::new("a/removed.svg");
+        assert!(same_file(target, target));
+        assert!(!same_file(Path::new("b/removed.svg"), target));
+    }
 }

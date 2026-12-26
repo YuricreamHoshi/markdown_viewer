@@ -12,10 +12,30 @@ export function Icon({ name }: { name: string }) {
   };
 
   switch (name) {
+    case "brand":
+      return (
+        <svg {...common} width="25" height="25" viewBox="0 0 28 28" className="app-brand">
+          <rect x="1" y="1" width="26" height="26" rx="7" fill="#3565d5" stroke="none" />
+          <path d="M6.5 19V9l4.8 6.6L16 9v10M21 9v9m-2.7-2.5L21 19l2.5-3.5" stroke="#fff" strokeWidth="1.9" />
+        </svg>
+      );
+    case "file":
+      return (
+        <svg {...common}>
+          <path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h5" />
+        </svg>
+      );
+    case "files":
+      return (
+        <svg {...common}>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M9 4v16" />
+        </svg>
+      );
     case "open":
       return (
         <svg {...common}>
-          <path d="M4 7h6l2 2h8v10H4z" />
+          <path d="M3 18V5h7l2 3h8v3M3 19l3-8h16l-3 8z" />
         </svg>
       );
     case "back":

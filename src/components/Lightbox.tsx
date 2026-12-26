@@ -7,9 +7,11 @@ interface LightboxProps {
   payload: LightboxPayload;
   language: ResolvedLanguage;
   onClose: () => void;
+  onClosedFocus?: () => void;
 }
 
-export function Lightbox({ payload, language, onClose }: LightboxProps) {
+export function Lightbox({ payload, language, onClose, onClosedFocus }: LightboxProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const mediaRef = useRef<HTMLElement | null>(null);
   const [scale, setScale] = useState(1);
@@ -34,7 +36,7 @@ export function Lightbox({ payload, language, onClose }: LightboxProps) {
     if (!width || !height) {
       return 1;
     }
-    return Math.min((stage.clientWidth - 48) / width, (stage.clientHeight - 48) / height, 1);
+    return Math.max(0.001, Math.min((stage.clientWidth - 48) / width, (stage.clientHeight - 48) / height, 1));
   };
 
   const applyFit = () => {
@@ -50,27 +52,63 @@ export function Lightbox({ payload, language, onClose }: LightboxProps) {
   };
 
   useLayoutEffect(() => {
-    const frame = window.requestAnimationFrame(() => {
+    dialogRef.current?.focus({ preventScroll: true });
+    const stage = stageRef.current;
+    if (!stage) return;
+    const observer = new ResizeObserver(() => {
+      if (!mediaRef.current) return;
       const next = measureFit();
       setFitScale(next);
       setScale(payload.initialScale === "actual" ? 1 : next);
       setOffset({ x: 0, y: 0 });
     });
-    return () => window.cancelAnimationFrame(frame);
+    observer.observe(stage);
+    return () => observer.disconnect();
   }, [payload]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Tab") {
+        const buttons = Array.from(dialogRef.current?.querySelectorAll("button") ?? []);
+        const index = buttons.findIndex((button) => button === document.activeElement);
+        const next = index < 0 ? (event.shiftKey ? buttons.length - 1 : 0) : index + (event.shiftKey ? -1 : 1);
+        buttons[(next + buttons.length) % buttons.length]?.focus();
+        event.preventDefault();
+        return;
+      }
+      if (!["Escape", "+", "=", "-", "_", "0", "1"].includes(event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
       if (event.key === "Escape") {
         onClose();
+        onClosedFocus?.();
+      } else if (event.key === "+" || event.key === "=") {
+        setScale((value) => Math.min(6, Number((value + 0.1).toFixed(2))));
+      } else if (event.key === "-" || event.key === "_") {
+        setScale((value) => Math.max(0.1, Number((value - 0.1).toFixed(2))));
+      } else if (event.key === "0") {
+        applyFit();
+      } else if (event.key === "1") {
+        applyActual();
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose, onClosedFocus]);
 
   return (
-    <div className="lightbox" onClick={onClose}>
+    <div
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={payload.title}
+      tabIndex={-1}
+      className="lightbox"
+      onClick={() => {
+        onClose();
+        onClosedFocus?.();
+      }}
+    >
       <div className="lightbox-bar" onClick={(event) => event.stopPropagation()}>
         <strong>{payload.title}</strong>
         <div className="lightbox-actions">
@@ -102,7 +140,15 @@ export function Lightbox({ payload, language, onClose }: LightboxProps) {
               {showSource ? t(language, "hideSource") : t(language, "viewSource")}
             </button>
           )}
-          <button className="icon-btn" type="button" title={t(language, "close")} onClick={onClose}>
+          <button
+            className="icon-btn"
+            type="button"
+            title={t(language, "close")}
+            onClick={() => {
+              onClose();
+              onClosedFocus?.();
+            }}
+          >
             <Icon name="close" />
           </button>
         </div>
@@ -112,7 +158,7 @@ export function Lightbox({ payload, language, onClose }: LightboxProps) {
         className="lightbox-stage"
         onClick={(event) => event.stopPropagation()}
         onWheel={(event) => {
-          event.preventDefault();
+          if (showSource) return;
           const stage = stageRef.current;
           if (!stage) {
             return;
@@ -131,6 +177,7 @@ export function Lightbox({ payload, language, onClose }: LightboxProps) {
           });
         }}
         onDoubleClick={() => {
+          if (showSource) return;
           if (Math.abs(scaleRef.current - fitScale) < 0.02) {
             applyActual();
           } else {
@@ -138,6 +185,7 @@ export function Lightbox({ payload, language, onClose }: LightboxProps) {
           }
         }}
         onPointerDown={(event) => {
+          if (showSource) return;
           dragRef.current = { x: event.clientX, y: event.clientY, ox: offset.x, oy: offset.y };
           (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
         }}
@@ -151,7 +199,7 @@ export function Lightbox({ payload, language, onClose }: LightboxProps) {
             y: drag.oy + event.clientY - drag.y,
           });
         }}
-        onPointerUp={() => {
+        onLostPointerCapture={() => {
           dragRef.current = null;
         }}
       >
@@ -171,12 +219,13 @@ export function Lightbox({ payload, language, onClose }: LightboxProps) {
             ref={(node) => {
               mediaRef.current = node;
             }}
+            draggable={false}
             alt={payload.title}
             src={payload.src}
             onLoad={() => {
-              if (payload.initialScale !== "actual") {
-                applyFit();
-              }
+              const next = measureFit();
+              setFitScale(next);
+              if (payload.initialScale !== "actual") setScale(next);
             }}
             style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }}
           />

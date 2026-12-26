@@ -1,0 +1,757 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Markdown Viewer · 技术文档阅读交互预览</title>
+<style>
+:root{color-scheme:light dark;background:light-dark(#f3f6fa,#10141a)}
+*,*::before,*::after{box-sizing:border-box}
+body{max-width:1500px;margin:0 auto;padding:16px clamp(10px,2.2vw,38px);font:14px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid light-dark(#205ac8,#92b7ff);outline-offset:1px}
+#mvr-check strong{font-size:15px;margin-right:4px}
+#mvr-check span{flex:1;min-width:0}
+@media(max-width:440px){#mvr-check strong{display:none}}
+#mvr-check{display:flex;align-items:center;gap:6px;font:13px "Segoe UI","Microsoft YaHei",sans-serif;padding:0 0 10px;color:light-dark(#27344d,#d1deee)}
+#mvr-check span{margin-right:7px}
+#mvr-check button{border:1px solid light-dark(#dfe5ee,#384353);border-radius:6px;background:light-dark(#fff,#1e2633);min-height:31px;font:inherit;padding:3px 14px;cursor:pointer;color:inherit}
+#mvr-check button[aria-pressed=true]{font-weight:600;background:light-dark(#e8f0ff,#283a55);color:light-dark(#2058c8,#a6cdff);border-color:light-dark(#a3bdec,#5278a8)}
+#mvr-prototype{margin-inline:auto}
+#mvr-prototype[data-screen=narrow]{max-width:590px}
+@media(pointer:coarse){#mvr-check button{min-height:44px}}
+#mvr-prototype{container-type:inline-size;text-align:left;--type-size:15px;--profile:1;--article-width:680px}
+#mvr-prototype .mvr-frame{
+ --page:light-dark(#fff,#171b22);--chrome:light-dark(#f5f7fa,#1d222b);--subtle:light-dark(#f9fafc,#1a1f27);
+ --fg:light-dark(#202938,#e3e9f1);--strong:light-dark(#151e2d,#f2f6ff);--dim:light-dark(#596679,#aab6c8);
+ --ink:light-dark(#36445a,#c2cddd);--edge:light-dark(#dee4ec,#343d4b);--light:light-dark(#ebeff5,#2b3543);
+ --brand:light-dark(#205ac8,#92b7ff);--wash:light-dark(#e6efff,#223a60);--icon:light-dark(#677990,#9dacbf);
+ --code-bg:light-dark(#f8fafc,#10151b);--salmon:light-dark(#ad3947,#fe9395);--green:light-dark(#08715f,#68d8b6);
+ --violet:light-dark(#7541a5,#cea0ff);--shade:light-dark(#172c4f22,#0007);
+ background:var(--page);color:var(--fg);font:13px/1.55 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+ border:1px solid var(--edge);border-radius:11px;overflow:hidden;position:relative;isolation:isolate;display:flex;flex-direction:column;height:clamp(480px, calc(100dvh - 82px), 1080px);min-width:0
+}
+#mvr-prototype .mvr-frame *{box-sizing:border-box}
+#mvr-prototype [hidden]{display:none!important}
+#mvr-prototype :is(nav,header,aside,article,footer,section,main){margin:0;padding:0;min-width:0}
+#mvr-prototype button{background:transparent;font:inherit;color:inherit;border:0;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:29px;min-width:28px;padding:0 7px;border-radius:5px;cursor:pointer;white-space:nowrap}
+#mvr-prototype button:not(:disabled):hover{background:color-mix(in srgb,var(--brand) 8%,var(--page));color:var(--brand)}
+#mvr-prototype button:disabled{opacity:.36;cursor:default}
+#mvr-prototype .mvr-icon{display:block;flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#mvr-prototype [data-icon]{display:inline-flex;align-items:center;gap:6px}
+#mvr-prototype .mvr-bar{display:flex;align-items:center;gap:2px;height:48px;flex:none;padding:0 10px;color:var(--dim);border-bottom:1px solid var(--edge);background:var(--chrome)}
+#mvr-prototype .mvr-brand{width:25px;height:25px;flex:none;margin:0 9px 0 2px}
+#mvr-prototype .mvr-brand svg{width:100%;height:100%}
+#mvr-prototype .mvr-bar>button{padding:0 6px;height:31px;flex:none}
+#mvr-prototype .mvr-bar>button .mvr-icon{width:17px;height:17px}
+#mvr-prototype .mvr-bar [data-act=type]{font:600 15px Georgia,serif}
+#mvr-prototype .mvr-bar [aria-expanded=true],#mvr-prototype .mvr-bar [aria-pressed=true]{color:var(--brand)}
+#mvr-prototype .mvr-tabs{display:flex;align-self:stretch;align-items:flex-end;gap:3px;min-width:0;margin:0 auto 0 9px}
+#mvr-prototype .mvr-tabs button{padding:0 14px;border-radius:8px 8px 0 0;height:39px;border:1px solid transparent;min-width:0;max-width:245px}
+#mvr-prototype .mvr-tabs button[aria-pressed=true]{background:var(--page);border:1px solid var(--edge);border-bottom:0;box-shadow:inset 0 2px 0 var(--brand);color:var(--strong);height:40px;margin-bottom:-1px}
+#mvr-prototype .mvr-tabs [aria-pressed=true] .mvr-icon,#mvr-prototype .mvr-tabs [aria-pressed=true] small{color:var(--brand)}
+#mvr-prototype .mvr-tabs b{font-weight:400;font-size:13px}
+#mvr-prototype .mvr-tabs [aria-pressed=true] b{font-weight:600}
+#mvr-prototype .mvr-tabs small{font-size:12px;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#mvr-prototype .mvr-tabs small::before{content:"·";margin-right:6px}
+#mvr-prototype .mvr-modes{display:flex;align-items:center;border:1px solid var(--edge);padding:2px;border-radius:7px;margin:0 8px 0 6px}
+#mvr-prototype .mvr-modes button{font-size:12px;padding:0 10px;min-height:24px}
+#mvr-prototype .mvr-modes [aria-pressed=true]{background:var(--page);font-weight:600;color:var(--strong);box-shadow:0 1px 3px var(--shade)}
+#mvr-prototype .mvr-layout{display:flex;position:relative;flex:1;min-height:0}
+#mvr-prototype .mvr-left{background:var(--subtle);border-right:1px solid var(--edge);flex:0 0 clamp(158px,19%,225px);padding:13px 11px;overflow-y:auto}
+#mvr-prototype .mvr-right{flex:0 0 clamp(130px,15.7%,190px);padding:18px 12px;background:var(--page);border-left:1px solid var(--light)}
+#mvr-prototype .mvr-label{display:flex;align-items:center;gap:8px;font-weight:600;color:var(--ink);font-size:13px;min-height:26px;margin:0 6px 12px}
+#mvr-prototype .mvr-label .mvr-icon{color:var(--icon)}
+#mvr-prototype .mvr-filter{display:flex;align-items:center;color:var(--icon);padding:0 9px;gap:7px;border-radius:6px;border:1px solid var(--edge);background:var(--page);margin:0 1px 13px}
+#mvr-prototype .mvr-filter .mvr-icon{width:14px;height:14px}
+#mvr-prototype input{min-width:0;width:100%;background:transparent;color:var(--fg);font:inherit;padding:0;height:30px;border:0}
+#mvr-prototype input::placeholder{color:var(--dim);opacity:.85}
+#mvr-prototype .mvr-filter input{font-size:12px}
+#mvr-prototype .mvr-list{display:grid;gap:3px}
+#mvr-prototype .mvr-list button{gap:9px;color:var(--ink);justify-content:flex-start;min-height:32px;text-align:left;padding:0 10px}
+#mvr-prototype .mvr-list .mvr-icon{width:15px;height:15px;color:var(--icon)}
+#mvr-prototype .mvr-list button[aria-current=true]{background:var(--wash);color:var(--brand);font-weight:600}
+#mvr-prototype .mvr-list [aria-current=true] .mvr-icon{color:inherit}
+#mvr-prototype .mvr-nil{text-align:center;padding:18px 0 12px;color:var(--dim)}
+#mvr-prototype .mvr-nil button{display:block;color:var(--brand);margin:4px auto}
+#mvr-prototype .mvr-current{color:var(--dim);border-top:1px solid var(--edge);padding:14px 7px 0;margin-top:15px;font-size:12px}
+#mvr-prototype .mvr-current strong{display:block;color:var(--ink);margin-top:3px}
+#mvr-prototype .mvr-switch{display:flex;align-items:center;border-bottom:1px solid var(--edge);margin:0 0 10px}
+#mvr-prototype .mvr-switch button{flex:1;min-height:34px;color:var(--dim);border-radius:0}
+#mvr-prototype .mvr-switch button[aria-pressed=true]{color:var(--brand);box-shadow:inset 0 -2px var(--brand);font-weight:600}
+#mvr-prototype .mvr-contents nav{margin-left:9px;border-left:1px solid var(--edge)}
+#mvr-prototype .mvr-contents button{display:flex;color:var(--dim);justify-content:flex-start;min-height:33px;width:100%;border-radius:0;text-align:left;padding:0 0 0 13px;position:relative;font-size:13px}
+#mvr-prototype .mvr-contents button[aria-current=true]{color:var(--brand);font-weight:600}
+#mvr-prototype .mvr-contents button[aria-current=true]::before{content:"";position:absolute;inset:4px auto 4px -2px;border-radius:4px;background:var(--brand);width:3px}
+#mvr-prototype main{display:flex;flex-direction:column;flex:1;min-width:0;background:var(--page);container-type:inline-size}
+#mvr-prototype .mvr-page{flex:1;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;scrollbar-color:color-mix(in srgb,var(--icon) 28%,transparent) transparent;scrollbar-width:thin}
+#mvr-prototype article{padding:27px clamp(22px,5.6cqw,52px) 90px;font-size:var(--type-size);line-height:calc(1.76 * var(--profile));color:var(--fg);overflow-wrap:anywhere}
+#mvr-prototype article section{margin:0 auto;max-width:var(--article-width)}
+#mvr-prototype article section+section{margin-top:calc(25px * var(--profile))}
+#mvr-prototype article :is(h1,h2,h3){color:var(--strong);font-weight:670;line-height:1.42;letter-spacing:-.018em;margin:0 0 11px}
+#mvr-prototype article h1{font-size:1.86em;letter-spacing:-.035em}
+#mvr-prototype article h2{font-size:1.27em}
+#mvr-prototype article h3{font-size:1.04em;margin-top:16px}
+#mvr-prototype article p{font:inherit;line-height:inherit;margin:9px 0 0}
+#mvr-prototype article p code{font:.9em/1.6 Consolas,monospace;padding:2px 5px;border-radius:4px;background:var(--chrome);border:1px solid var(--light);color:var(--brand)}
+#mvr-prototype article p button{min-height:0;display:inline;padding:0;color:var(--brand);text-decoration:underline;text-underline-offset:3px}
+#mvr-prototype article blockquote{display:flex;align-items:flex-start;gap:9px;padding:10px 14px;background:color-mix(in srgb,var(--wash) 63%,var(--page));border-left:3px solid var(--brand);border-radius:0 6px 6px 0;margin:15px 0 0;color:var(--ink)}
+#mvr-prototype blockquote .mvr-icon{color:var(--brand);margin-top:4px}
+#mvr-prototype article blockquote p{margin:0;font-size:.91em}
+#mvr-prototype .mvr-box{border:1px solid var(--edge);border-radius:9px;overflow:hidden;min-width:0;background:var(--page);color:var(--fg)}
+#mvr-prototype .mvr-meta{min-height:35px;padding:3px 8px 3px 13px;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:12px;line-height:1.4;background:var(--chrome);color:var(--dim);border-bottom:1px solid var(--edge)}
+#mvr-prototype .mvr-meta>span,#mvr-prototype .mvr-meta>div{display:flex;gap:5px;align-items:center}
+#mvr-prototype .mvr-meta>span{gap:7px;font-weight:500}
+#mvr-prototype .mvr-meta>div{gap:2px}
+#mvr-prototype .mvr-meta b{font:700 10px/16px "Segoe UI",sans-serif;background:#2972bf;color:#fff;display:inline-block;border-radius:3px;width:17px;text-align:center}
+#mvr-prototype .mvr-meta .mvr-icon{width:15px;height:15px}
+#mvr-prototype .mvr-meta>span[data-icon=graph] .mvr-icon{color:var(--violet)}
+#mvr-prototype .mvr-meta button{padding:0 6px;min-height:26px}
+#mvr-prototype .mvr-meta button[aria-pressed=true]{background:var(--wash);color:var(--brand)}
+#mvr-prototype .mvr-graph{display:flex;width:100%;height:135px;border-radius:0;padding:0 5%;background:radial-gradient(var(--edge) .7px,transparent .95px) 0 0/14px 14px,var(--page);cursor:zoom-in}
+#mvr-prototype .mvr-flow{display:flex;align-items:center;justify-content:center;width:100%;font-size:.92em;color:var(--dim)}
+#mvr-prototype .mvr-flow>span{flex:1;justify-content:center;gap:8px;background:var(--page);color:var(--ink);border:1px solid color-mix(in srgb,var(--icon) 53%,var(--page));box-shadow:0 2px 2px color-mix(in srgb,var(--shade) 42%,transparent);border-radius:7px;min-height:45px;font-weight:550}
+#mvr-prototype .mvr-flow>span:nth-of-type(2){background:var(--wash);color:var(--brand);border-color:color-mix(in srgb,var(--brand) 59%,var(--page))}
+#mvr-prototype .mvr-flow>span:nth-of-type(3){background:light-dark(#e9f9f3,#19362f);color:var(--green);border-color:light-dark(#7bbfa9,#388a76)}
+#mvr-prototype .mvr-flow i{width:11%;height:1px;background:var(--icon);position:relative}
+#mvr-prototype .mvr-flow i:after{content:"";position:absolute;right:0;top:-3px;border-left:6px solid var(--icon);border-block:3.5px solid transparent}
+#mvr-prototype .mvr-flow .mvr-icon{width:18px;height:18px}
+#mvr-prototype .mvr-code{background:var(--code-bg)}
+#mvr-prototype :is(.mvr-lines,.mvr-graphsrc,.mvr-raw){font:13px/1.78 "Cascadia Mono",Consolas,"Microsoft YaHei",monospace;border:0;background:var(--code-bg);color:var(--fg);margin:0;padding:12px 14px 13px 0;overflow:auto;border-radius:0;scrollbar-width:thin;scrollbar-color:var(--icon) var(--code-bg)}
+#mvr-prototype .mvr-graphsrc{padding-left:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+#mvr-prototype .mvr-lines code{display:block;font:inherit;white-space:normal;counter-reset:line;color:inherit;background:none;padding:0;margin:0;border:0}
+#mvr-prototype .mvr-lines code>span,#mvr-prototype .mvr-raw>div{display:block;counter-increment:line;position:relative;padding-left:49px;min-height:1.78em;white-space:pre;min-width:max-content}
+#mvr-prototype .mvr-lines.wrapped code>span,#mvr-prototype .mvr-raw>div{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+#mvr-prototype .mvr-lines code>span:before,#mvr-prototype .mvr-raw>div:before{content:counter(line);position:absolute;left:0;width:32px;text-align:right;user-select:none;color:var(--icon);font-weight:400}
+#mvr-prototype .mvr-lines em{font-style:normal;color:var(--violet)}
+#mvr-prototype .mvr-lines i{font-style:normal;color:var(--green)}
+#mvr-prototype .mvr-lines b{font-weight:400;color:var(--salmon)}
+#mvr-prototype .mvr-lines strong{font-weight:500;color:var(--brand)}
+#mvr-prototype .mvr-unfold{width:100%;color:var(--dim);font-size:13px;min-height:44px}
+#mvr-prototype .mvr-raw{padding:20px 20px 80px 0;min-height:100%;counter-reset:line;overflow:visible;background:var(--page)}
+#mvr-prototype .mvr-raw .mvr-heading{color:var(--brand);font-weight:600}
+#mvr-prototype .mvr-tablebody{border-radius:0;max-height:239px;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--icon) var(--subtle)}
+#mvr-prototype .mvr-table table{font:13px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif;table-layout:auto;border-collapse:separate;border-spacing:0;text-align:left;color:var(--ink);width:100%;min-width:704px;margin:0}
+#mvr-prototype .mvr-table :is(th,td){padding:9px 13px;text-align:left;white-space:nowrap;border:0;border-bottom:1px solid var(--light)}
+#mvr-prototype .mvr-table th{top:0;background:var(--subtle);color:var(--strong);font-weight:600;position:sticky;box-shadow:0 1px var(--edge);z-index:1}
+#mvr-prototype .mvr-table td:first-child{position:sticky;left:0;background:var(--page);color:var(--brand);font-family:Consolas,monospace;box-shadow:1px 0 var(--light)}
+#mvr-prototype .mvr-table th:first-child{left:0;z-index:2}
+#mvr-prototype .mvr-table tbody tr:hover td{background:var(--wash)}
+#mvr-prototype .mvr-pan{display:flex;gap:5px;align-items:center;justify-content:center;font-size:12px;color:var(--dim);border-top:1px solid var(--edge)}
+#mvr-prototype .mvr-art{width:100%;display:block;padding:0;border-radius:0;cursor:zoom-in}
+#mvr-prototype .mvr-art svg{width:100%;display:block}
+#mvr-prototype mark{background:light-dark(#ffedab,#745e20);color:inherit}
+#mvr-prototype mark.mvr-focus{background:light-dark(#ffc25b,#a75718);outline:1px solid var(--salmon)}
+#mvr-prototype footer{height:30px;flex:none;background:var(--subtle);border-top:1px solid var(--edge);display:flex;align-items:center;gap:13px;font-size:12px;color:var(--dim);padding:0 14px;font-variant-numeric:tabular-nums}
+#mvr-prototype .mvr-path{margin-right:auto;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+#mvr-prototype .mvr-ratio{height:3px;background:var(--edge);width:72px;border-radius:4px;overflow:hidden;flex:none}
+#mvr-prototype .mvr-ratio i{display:block;background:var(--brand);height:100%;width:0}
+#mvr-prototype .mvr-percent{width:33px;flex:none;text-align:right;margin-left:-9px}
+#mvr-prototype .mvr-find{display:flex;align-items:center;gap:3px;padding:6px 10px 6px 15px;border-bottom:1px solid var(--edge);color:var(--dim);font-size:12px}
+#mvr-prototype .mvr-find input{flex:1;min-width:35px;height:27px;margin:0 5px}
+#mvr-prototype .mvr-find output{white-space:nowrap;font-variant-numeric:tabular-nums}
+#mvr-prototype .mvr-find button{padding:0 4px;min-width:23px}
+#mvr-prototype :is(.mvr-pop,.mvr-copy){background:var(--page);position:absolute;z-index:4;border:1px solid var(--edge);border-radius:9px;box-shadow:0 8px 32px var(--shade);padding:12px}
+#mvr-prototype .mvr-pop{right:12px;top:45px;width:min(245px,92%)}
+#mvr-prototype :is(.mvr-pop,.mvr-copy)>div{display:flex;align-items:center;justify-content:space-between;gap:4px}
+#mvr-prototype .mvr-pop div+div{border-top:1px solid var(--edge);margin-top:8px;padding-top:9px}
+#mvr-prototype .mvr-pop strong{margin-right:auto;font-weight:500}
+#mvr-prototype .mvr-pop button[aria-pressed=true]{background:var(--wash);color:var(--brand);font-weight:600}
+#mvr-prototype .mvr-copy{inset:22% auto auto 50%;transform:translateX(-50%);width:min(440px,90%)}
+#mvr-prototype .mvr-copy textarea{width:100%;height:175px;resize:none;white-space:pre;background:var(--code-bg);font:13px/1.6 Consolas,monospace;color:var(--fg);border:1px solid var(--edge);border-radius:4px;padding:8px;margin:8px 0}
+#mvr-prototype .mvr-copy>span{font-size:12px;color:var(--dim)}
+#mvr-prototype .mvr-overlay{position:absolute;inset:0;background:light-dark(#e8edf3,#10141b);z-index:5;display:flex;flex-direction:column}
+#mvr-prototype .mvr-tools{background:var(--page);color:var(--ink);display:flex;justify-content:space-between;align-items:center;gap:7px;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid var(--edge)}
+#mvr-prototype .mvr-tools>div{display:flex;align-items:center;gap:3px;font-size:12px}
+#mvr-prototype .mvr-tools output{min-width:40px;text-align:center;font-variant-numeric:tabular-nums}
+#mvr-prototype .mvr-tools button[aria-pressed=true]{background:var(--wash);color:var(--brand)}
+#mvr-prototype .mvr-canvas{flex:1;position:relative;overflow:hidden;touch-action:none;display:grid;place-items:center;cursor:grab;user-select:none}
+#mvr-prototype .mvr-canvas:active{cursor:grabbing}
+#mvr-prototype .mvr-canvas>div{flex:none;display:flex;align-items:center;justify-content:center;background:var(--page);box-shadow:0 6px 25px var(--shade);transform-origin:center;position:absolute}
+#mvr-prototype .mvr-canvas>div>svg{width:100%;height:100%;display:block}
+#mvr-prototype .mvr-canvas .mvr-flow{width:89%;font-size:24px}
+#mvr-prototype .mvr-canvas .mvr-flow>span{min-height:88px;gap:14px;border-radius:13px}
+#mvr-prototype .mvr-canvas .mvr-flow .mvr-icon{width:31px;height:31px}
+@container (max-width:890px){
+ #mvr-prototype .mvr-brand{display:none}
+ #mvr-prototype .mvr-left{padding:12px 8px;flex-basis:154px}
+ #mvr-prototype .mvr-right{padding:14px 8px;flex-basis:126px}
+ #mvr-prototype .mvr-bar{padding:0 6px}
+ #mvr-prototype .mvr-tabs{margin-left:4px}
+ #mvr-prototype .mvr-tabs button{padding:0 10px}
+ #mvr-prototype .mvr-tabs button>[data-icon]{display:none}
+ #mvr-prototype .mvr-modes{margin-inline:4px}
+ #mvr-prototype .mvr-modes button{padding:0 7px}
+}
+@container (max-width:770px){
+ #mvr-prototype .mvr-tabs button{flex-direction:column;gap:0;align-items:flex-start;line-height:1.36;padding:0 9px}
+ #mvr-prototype .mvr-tabs small:before{display:none}
+ #mvr-prototype .mvr-bar [data-act=forward]{display:none}
+ #mvr-prototype .mvr-bar [data-act=open]{display:none}
+ #mvr-prototype .mvr-modes{margin-inline:3px}
+}
+@container (max-width:550px){
+ #mvr-prototype .mvr-frame{height:clamp(480px, calc(100dvh - 82px), 900px)}
+ #mvr-prototype .mvr-bar{height:auto;padding:6px 7px 0;flex-wrap:wrap}
+ #mvr-prototype .mvr-bar [data-act=forward]{display:inline-flex}
+ #mvr-prototype .mvr-tabs{order:6;margin:2px 0 0;flex-basis:100%}
+ #mvr-prototype .mvr-tabs button{flex:1;flex-direction:row;gap:4px;align-items:center;height:35px}
+ #mvr-prototype .mvr-tabs button[aria-pressed=true]{height:36px}
+ #mvr-prototype .mvr-tabs small:before{display:inline;margin-right:4px}
+ #mvr-prototype .mvr-tabs button b{font-size:12px}
+ #mvr-prototype .mvr-modes{margin-left:auto}
+ #mvr-prototype .mvr-left{position:absolute;z-index:3;inset:0 auto 0 0;width:184px;box-shadow:6px 0 24px var(--shade)}
+ #mvr-prototype .mvr-pop{top:40px}
+ #mvr-prototype .mvr-encoding{display:none}
+ #mvr-prototype .mvr-ratio{width:42px}
+ #mvr-prototype footer{padding-inline:9px;font-size:11px}
+}
+@container (max-width:370px){
+ #mvr-prototype .mvr-bar [data-act=forward]{display:none}
+ #mvr-prototype .mvr-tabs button{flex-direction:column;align-items:flex-start;gap:0;line-height:1.3}
+ #mvr-prototype .mvr-tabs small:before{display:none}
+ #mvr-prototype .mvr-tools{padding:7px 4px}
+ #mvr-prototype .mvr-tools button{padding:0 5px}
+}
+@container (max-width:495px){
+ #mvr-prototype .mvr-graph{padding:0 4%;height:125px}
+ #mvr-prototype .mvr-graph .mvr-flow>span{flex-direction:column;min-height:66px;font-size:12px;gap:5px}
+ #mvr-prototype .mvr-graph .mvr-flow i{width:9%}
+ #mvr-prototype article{padding-inline:19px}
+ #mvr-prototype article h1{font-size:1.68em}
+}
+@container (max-width:325px){
+ #mvr-prototype article{padding-inline:13px}
+ #mvr-prototype .mvr-meta{padding-inline:6px}
+ #mvr-prototype .mvr-meta button{min-width:22px;padding-inline:4px}
+ #mvr-prototype .mvr-meta .mvr-icon{width:13px}
+ #mvr-prototype .mvr-lines code>span{padding-left:38px}
+ #mvr-prototype .mvr-lines code>span:before{width:25px}
+}
+@media(pointer:coarse){
+ #mvr-prototype :is(input,.mvr-filter input){font-size:16px}
+ #mvr-prototype .mvr-frame button:not(.mvr-graph,.mvr-art){min-height:42px}
+ #mvr-prototype .mvr-bar>button{min-width:37px}
+ #mvr-prototype .mvr-bar{min-height:54px}
+ #mvr-prototype .mvr-tools>div{flex-wrap:wrap}
+ #mvr-prototype .mvr-meta>div{gap:4px}
+}
+</style>
+</head>
+<body>
+<div id="mvr-check" role="group" aria-label="布局预览">
+ <strong>Markdown Viewer</strong><span>交互预览</span><button type="button" data-preview="wide" aria-pressed="true">宽窗</button><button type="button" data-preview="narrow" aria-pressed="false">窄窗</button>
+</div>
+<div id="mvr-prototype" lang="zh-CN" aria-label="Markdown Viewer 桌面阅读设计稿">
+ <div class="mvr-frame">
+  <header class="mvr-bar">
+   <div class="mvr-brand" aria-label="Markdown Viewer">
+    <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="1" y="1" width="26" height="26" rx="7" fill="#3565d5"/><path d="M6.5 19V9l4.8 6.6L16 9v10M21 9v9m-2.7-2.5L21 19l2.5-3.5" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none"/></svg>
+   </div>
+   <button data-act="left" aria-label="显示或收起文件栏" title="左侧栏" data-icon="left"></button>
+   <button data-act="open" aria-label="打开示例文件" data-icon="folder"></button>
+   <button data-act="back" aria-label="后退" title="后退" data-icon="back" disabled></button>
+   <button data-act="forward" aria-label="前进" title="前进" data-icon="forward" disabled></button>
+   <nav class="mvr-tabs" aria-label="文档标签">
+    <button data-tab="0" aria-pressed="true"><span data-icon="file"></span><b>预览接口.md</b><small>概述</small></button>
+    <button data-tab="1" aria-pressed="false"><span data-icon="file"></span><b>预览接口.md</b><small>参数说明</small></button>
+   </nav>
+   <div class="mvr-modes" aria-label="文档视图">
+    <button data-act="view" aria-pressed="true">预览</button><button data-act="raw" aria-pressed="false">源码</button>
+   </div>
+   <button data-act="find" aria-label="文内查找" title="文内查找" data-icon="search"></button>
+   <button data-act="type" aria-label="阅读设置" aria-expanded="false">Aa</button>
+   <button data-act="theme" aria-label="切换深色主题" title="切换明暗主题" data-icon="moon"></button>
+   <button data-act="right" aria-label="显示或收起大纲" title="右侧大纲" data-icon="right"></button>
+  </header>
+  <div class="mvr-pop" hidden>
+   <div><strong>正文字号</strong><button data-act="less" aria-label="缩小字号" data-icon="minus"></button><output>15</output><button data-act="more" aria-label="放大字号" data-icon="plus"></button></div>
+   <div><strong>排版</strong><button data-space="compact">紧凑</button><button data-space="normal" aria-pressed="true">标准</button><button data-space="open">舒展</button></div>
+  </div>
+  <div class="mvr-layout">
+   <aside class="mvr-left">
+    <div class="mvr-switch"><button data-pane="files">文件</button><button data-pane="outline">大纲</button></div>
+    <div class="mvr-files">
+     <div class="mvr-label"><span data-icon="folder"></span>技术文档</div>
+     <label class="mvr-filter"><span data-icon="search"></span><input type="search" aria-label="筛选文件" placeholder="筛选文件" maxlength="36"></label>
+     <div class="mvr-list" aria-label="文件列表">
+      <button data-doc="1" data-icon="file">README.md</button>
+      <button data-doc="2" data-icon="file">快速开始.md</button>
+      <button data-doc="0" data-icon="file" aria-current="true">预览接口.md</button>
+      <button data-doc="3" data-icon="file">错误码.md</button>
+      <button data-doc="4" data-icon="file">更新日志.md</button>
+     </div>
+     <div class="mvr-nil" role="status" hidden>没有匹配文件<button data-act="clear">清空筛选</button></div>
+     <div class="mvr-current" hidden>正在阅读<strong></strong></div>
+    </div>
+   </aside>
+   <main>
+    <div class="mvr-find" hidden>
+     <span data-icon="search"></span><input type="search" placeholder="在文档中查找" aria-label="在文档中查找" maxlength="50">
+     <output aria-live="polite"></output>
+     <button data-act="prior" data-icon="up" aria-label="上一处"></button><button data-act="after" data-icon="down" aria-label="下一处"></button><button data-act="endfind" data-icon="close" aria-label="关闭查找"></button>
+    </div>
+    <div class="mvr-page" role="region" aria-label="Markdown 阅读区">
+     <article data-page="0">
+      <section>
+       <h1>图片预览接口</h1>
+       <p>调用 <code>GET /v1/preview</code> 生成指定尺寸的缩略图。接口按原图比例缩放，默认保留完整画面，适合在文档中预览大图。</p>
+      </section>
+      <section>
+       <h2>处理流程</h2>
+       <div class="mvr-box">
+        <div class="mvr-meta"><span data-icon="graph">Mermaid</span><div>
+         <button data-act="graphsrc" data-icon="code" aria-label="查看流程图源码" title="图表源码"></button>
+         <button data-open="flow" data-icon="expand" aria-label="放大流程图" title="放大流程图"></button>
+        </div></div>
+        <button class="mvr-graph" data-open="flow" aria-label="放大查看处理流程">
+         <span class="mvr-flow" role="img" aria-label="读取原图，按比例缩放，返回预览图">
+          <span data-icon="image">读取原图</span><i></i><span data-icon="scale">等比缩放</span><i></i><span data-icon="check">返回预览</span>
+         </span>
+        </button>
+        <pre class="mvr-graphsrc" hidden>flowchart LR
+  A[读取原图] --&gt; B[等比缩放]
+  B --&gt; C[返回预览]</pre>
+       </div>
+      </section>
+      <section>
+       <h2>请求示例</h2>
+       <div class="mvr-box mvr-code">
+        <div class="mvr-meta"><span><b>TS</b>TypeScript</span><div>
+         <button data-act="wrap" data-icon="wrap" title="自动换行" aria-label="自动换行" aria-pressed="false"></button>
+         <button data-act="fold" data-icon="up" title="折叠或展开" aria-label="折叠或展开" aria-expanded="true"></button>
+         <button data-copy="code" data-icon="copy">复制</button>
+        </div></div>
+        <pre class="mvr-lines"><code><span><em>const</em> options = {</span>
+<span>  file: <i>'alpine-lake.png'</i>,</span>
+<span>  width: <b>1280</b>,</span>
+<span>  height: <b>720</b>,</span>
+<span>  fit: <i>'contain'</i>,</span>
+<span>  format: <i>'webp'</i>,</span>
+<span>  quality: <b>85</b>,</span>
+<span>};</span>
+<span></span>
+<span><em>const</em> image = <em>await</em> client.<strong>get</strong>(<i>'/v1/preview'</i>, { params: options, responseType: <i>'blob'</i> });</span></code></pre>
+        <button class="mvr-unfold" data-act="unfold" hidden>展开 10 行代码</button>
+       </div>
+       <blockquote><span data-icon="info"></span><p>只指定宽度时，高度会根据原图比例计算。尺寸单位为像素。</p></blockquote>
+      </section>
+      <section>
+       <h2>参数说明</h2>
+       <div class="mvr-box mvr-table">
+        <div class="mvr-meta"><span data-icon="table">请求参数</span><div><button data-copy="table" data-icon="copy">复制表格</button></div></div>
+        <div class="mvr-tablebody" role="region" aria-label="请求参数表格">
+         <table>
+          <thead><tr><th>参数</th><th>类型</th><th>必填</th><th>默认值</th><th>说明</th></tr></thead>
+          <tbody>
+           <tr><td>file</td><td>string</td><td>是</td><td>—</td><td>源图片的文件名，如 alpine-lake.png</td></tr>
+           <tr><td>width</td><td>number</td><td>否</td><td>原图宽度</td><td>预览图的最大宽度</td></tr>
+           <tr><td>height</td><td>number</td><td>否</td><td>原图高度</td><td>预览图的最大高度</td></tr>
+           <tr><td>fit</td><td>string</td><td>否</td><td>contain</td><td>保留全图或裁剪以填满区域</td></tr>
+           <tr><td>format</td><td>string</td><td>否</td><td>webp</td><td>输出 WebP、JPEG 或 PNG</td></tr>
+           <tr><td>quality</td><td>number</td><td>否</td><td>85</td><td>有损压缩质量，范围 1 到 100</td></tr>
+           <tr><td>rotate</td><td>number</td><td>否</td><td>0</td><td>顺时针旋转角度</td></tr>
+           <tr><td>metadata</td><td>boolean</td><td>否</td><td>false</td><td>是否保留原图的元数据</td></tr>
+          </tbody>
+         </table>
+        </div>
+        <div class="mvr-pan"><button data-act="panleft" aria-label="向左查看表格" data-icon="back"></button><span>横向查看更多列</span><button data-act="panright" aria-label="向右查看表格" data-icon="forward"></button></div>
+       </div>
+      </section>
+      <section>
+       <h2>图片预览</h2>
+       <div class="mvr-box mvr-picture">
+        <div class="mvr-meta"><span data-icon="image">alpine-lake.png</span><div><button data-open="picture" data-icon="expand">放大</button></div></div>
+        <button data-open="picture" class="mvr-art" aria-label="查看湖泊与雪山大图">
+         <svg viewBox="0 0 1280 720" role="img" aria-label="雪峰与松林在高山湖中的倒影">
+          <defs>
+           <linearGradient id="mvr-sky" x2="0" y2="1"><stop stop-color="#609cbd"/><stop offset=".56" stop-color="#badbdc"/><stop offset="1" stop-color="#ffe6c3"/></linearGradient>
+           <linearGradient id="mvr-lake" x2=".08" y2="1"><stop stop-color="#8bc7c9"/><stop offset=".36" stop-color="#599aa5"/><stop offset="1" stop-color="#214b60"/></linearGradient>
+           <linearGradient id="mvr-glow" x2="1" y2=".05"><stop stop-color="#5e9da9" stop-opacity="0"/><stop offset=".6" stop-color="#fff5da" stop-opacity=".62"/><stop offset="1" stop-color="#8ec7c9" stop-opacity="0"/></linearGradient>
+           <path id="mvr-pine" d="M0 0l-7 22 4-3-9 18 6-3-10 18 14-3 1 10h2l1-10 14 3L6 34l6 3-9-18 4 3z"/>
+          </defs>
+          <path fill="url(#mvr-sky)" d="M0 0h1280v452H0z"/>
+          <circle cx="911" cy="173" r="72" fill="#fff4cb"/>
+          <path fill="#fff9ed" opacity=".63" d="M595 132l146-13 92 4-134 7zM820 174l241-13 97 6-89 1-131 8zM40 86l228-21 43 11 96 7z"/>
+          <path fill="#a5b9be" d="M0 300l207-98 112 59 238-78 116 85 102-63 40 24 35-28 111 46 160-85 51 34 108-59v300H0z"/>
+          <path fill="#507d97" d="M0 346l172-86 99-70 32 8L445 72l49 43 39 6 124 118 45-44 50 26 36 49 113 56 142-125 25 10 85-60 127 106v192H0z"/>
+          <path fill="#f9f6e7" d="M222 228l49-38 32 8L445 72l49 43 39 6 124 118-53-32-23 3-53-49-1 18-42-43-32-8 20 50-37-35-69 87-1-39-66 52 13-31-39 9-1-14zM920 311l123-110 25 10 85-60 60 50-68-24-27 46-19-2-39 35 4-26-25 9z"/>
+          <path fill="#8fb1bd" d="M445 72l-43 104-36 15 2 39-46 55 47-27-5 26-86 44 147-30 94-69-50-16 18-23-31 10 18-22-38-35zM704 195l38 30 61 78-92-65-70 60z"/>
+          <path fill="#376881" d="M0 240l93 69 56-12 88 50 65-20 83 8 175-98 74 57 108-21 138 75 87-17 83-47 230-18v175H0z"/>
+          <path fill="#638e9b" d="M300 415l250-77 68 13 150-29 94 43 70-4 110 61z"/>
+          <path fill="#204e60" d="M0 306l125 25 101 28 182 23 155 41H0zM1280 232l-131 29-115 70-102 27-174 65h522z"/>
+          <path fill="url(#mvr-lake)" d="M0 421h1280v299H0z"/>
+          <path fill="#416d81" opacity=".61" d="M135 429l324 211 66-64 31-5 110-87 91 29 123-73 189 101 211-113z"/>
+          <path fill="#cce0db" opacity=".44" d="M333 548l125 92 65-64 35-6 54-48-122 45-39 36-11-41-28 17z"/>
+          <path fill="url(#mvr-glow)" d="M310 421h970v140L722 688 532 522z"/>
+          <g fill="none" stroke="#f1f0da" stroke-width="2" opacity=".61"><path d="M91 430h846m-838 6h353m292 7h271m-147 13H559m-70 17h229m130 4h165m-229 9H537m83 18h363m-115 15h-96m-44 9H493m-215 7h142m280 12h302m-691 9h214m86 29h135m54-21h117m-221 50h160m-480-21h98m16 53h151m-104 17h76"/></g>
+          <path fill="#163f4a" d="M0 346l98 53 65 8 62 42 130 26L0 492zM1280 380l-100 24-87 28-104 33 291 68z"/>
+          <g class="mvr-forest"></g>
+          <path fill="#0d303b" d="M0 565l103 29 110 39 129 32 111 55H0zM1280 509l-112 63-84 42-74 20-129 86h399z"/>
+          <path fill="#0a2630" d="M0 640l115-4 97 33 47-1 187 52H0zM1280 581l-136 52-102 21-98 66h336z"/>
+         </svg>
+        </button>
+       </div>
+      </section>
+      <section><h2>常见问题</h2><h3>怎样保留完整画面？</h3><p>将 <code>fit</code> 设为 <code>contain</code>。如果需要铺满固定尺寸的封面，可改用 <code>cover</code> 并检查裁剪结果。</p><p>遇到请求失败时，请查阅 <button data-doc="3">错误码</button>。</p></section>
+     </article>
+     <article data-page="1" hidden><section><h1>图像服务文档</h1><p>这组示例介绍如何生成、缩放和查看图片预览。</p></section><section><h2>文档目录</h2><p><button data-doc="2">快速开始</button>　<button data-doc="0">预览接口</button>　<button data-doc="3">错误码</button>　<button data-doc="4">更新日志</button></p></section></article>
+     <article data-page="2" hidden><section><h1>快速开始</h1><p>选择一张本地图片作为输入，先确定输出尺寸，再选择缩放方式。</p></section><section><h2>选择尺寸</h2><p>预览图可以只指定宽度。示例选用一张 1280 × 720 的横幅图片。</p></section><section><h2>生成预览</h2><p>参见 <button data-doc="0" data-to="2">请求示例</button> 和 <button data-doc="0" data-to="4">图片预览</button>。</p></section></article>
+     <article data-page="3" hidden><section><h1>错误码</h1><p>先检查请求参数，再确认源图片是否可用。</p></section><section><h2>400 · 参数无效</h2><p>检查宽度和高度是否为正整数。完整约束见 <button data-doc="0" data-to="3">参数说明</button>。</p></section><section><h2>404 · 图片不存在</h2><p>检查文件路径、大小写和扩展名。若已移动图片，请更新源文件路径。</p></section></article>
+     <article data-page="4" hidden><section><h1>更新日志</h1><p>图像服务接口的示例版本记录。</p></section><section><h2>1.1</h2><p>增加 WebP 编码和压缩质量设置。</p></section><section><h2>1.0</h2><p>支持指定尺寸和两种缩放方式。查看 <button data-doc="0">预览接口</button>。</p></section></article>
+     <div class="mvr-raw" hidden></div>
+    </div>
+   </main>
+   <aside class="mvr-right">
+    <div class="mvr-contents"><div class="mvr-label" data-icon="outline">本文大纲</div><nav aria-label="本文大纲"></nav></div>
+   </aside>
+  </div>
+  <footer><span class="mvr-path" aria-live="polite"></span><span class="mvr-encoding">UTF-8</span><span class="mvr-ratio"><i></i></span><output class="mvr-percent">0%</output></footer>
+  <div class="mvr-overlay" role="dialog" aria-label="放大查看" aria-modal="true" hidden>
+   <div class="mvr-tools"><strong></strong><div>
+    <button data-act="zoomout" data-icon="minus" aria-label="缩小"></button><output></output><button data-act="zoomin" data-icon="plus" aria-label="放大"></button>
+    <button data-act="fit">适应窗口</button><button data-act="actual">原始尺寸</button><button data-act="dismiss" data-icon="close" aria-label="关闭大图"></button>
+   </div></div>
+   <div class="mvr-canvas"><div></div></div>
+  </div>
+  <div class="mvr-copy" role="dialog" aria-label="复制原文" hidden><div><strong></strong><button data-icon="close" data-act="cancelcopy" aria-label="关闭复制面板"></button></div><textarea readonly aria-label="已选中的原文"></textarea><span>已选中原文，按 Ctrl+C 复制</span></div>
+ </div>
+</div>
+
+<script>
+(()=>{
+ const root=document.getElementById('mvr-prototype');
+ const q=(s,node=root)=>node.querySelector(s), many=(s,node=root)=>Array.from(node.querySelectorAll(s));
+ const frame=q('.mvr-frame'),page=q('.mvr-page'),raw=q('.mvr-raw'),toc=q('.mvr-contents'),list=q('nav',toc);
+ const left=q('.mvr-left'),right=q('.mvr-right'),filter=q('.mvr-filter input'),search=q('.mvr-find input'),finder=q('.mvr-find');
+ const overlay=q('.mvr-overlay'),canvas=q('.mvr-canvas'),media=q('.mvr-canvas>div'),copy=q('.mvr-copy'),pop=q('.mvr-pop');
+ const docs=many('article'),fileNames=docs.map((_,i)=>q('.mvr-list [data-doc="'+i+'"]').textContent);
+ const bar=name=>q('[data-act="'+name+'"]'),pressed=(el,on)=>el.setAttribute('aria-pressed',String(on));
+ const paths={
+  left:'M3 4h18v16H3z M9 4v16 M6 9h.1 M6 12h.1',right:'M3 4h18v16H3z M15 4v16 M18 9h.1 M18 12h.1',
+  back:'M14.5 5l-7 7 7 7',forward:'M9 5l7 7-7 7',up:'M5 15l7-7 7 7',down:'M5 9l7 7 7-7',
+  file:'M5 2.5h9l5 5v14H5z M14 2.5v5h5 M8.5 12h7 M8.5 16h5',folder:'M2.5 6V4.5H10l2.2 2.4h9.3v12.6h-19z M2.5 9h19',
+  search:'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0 M15.3 15.3L21 21',
+  moon:'M20.7 14.2A9 9 0 0 1 9.8 3.3 9 9 0 1 0 20.7 14.2z',
+  sun:'M16.5 12a4.5 4.5 0 1 1-9 0 4.5 4.5 0 1 1 9 0 M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1.5 1.5 M17.5 17.5L19 19 M5 19l1.5-1.5 M17.5 6.5L19 5',
+  outline:'M4 6h.2 M4 12h.2 M4 18h.2 M9 6h12 M9 12h9 M9 18h12',close:'M6 6l12 12 M6 18L18 6',
+  graph:'M3 3h7v6H3z M14 15h7v6h-7z M6.5 9v9H14 M12 16l2 2-2 2',code:'M7.5 6L2 12l5.5 6 M16.5 6l5.5 6-5.5 6 M14 4l-4 16',
+  expand:'M4 10V4h6 M14 4h6v6 M20 14v6h-6 M10 20H4v-6',
+  image:'M3 4h18v16H3z M3 17l6-6 4 4 2-2 6 6 M16.5 8.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0',
+  scale:'M3 8V3h5 M16 3h5v5 M21 16v5h-5 M8 21H3v-5 M9 9h6v6H9z',
+  check:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M8 12l2.8 3L16 9.4',
+  wrap:'M3 6h18 M3 11h14.5a3.5 3.5 0 1 1 0 7H11 M14 15l-3 3 3 3 M3 17h4',
+  copy:'M9 8.5h11v12H9z M5.5 15.5H4v-12h11V5',info:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M12 11v5 M12 7.6v.4',
+  table:'M3 4h18v16H3z M3 9h18 M3 14.5h18 M10 9v11',minus:'M5 12h14',plus:'M5 12h14 M12 5v14'
+ };
+ const svg=(name)=>document.createElementNS('http://www.w3.org/2000/svg',name);
+ function icon(parent,name){
+   let pic=q('.mvr-icon',parent);
+   if(!pic){pic=svg('svg');pic.setAttribute('viewBox','0 0 24 24');pic.setAttribute('aria-hidden','true');pic.setAttribute('class','mvr-icon');pic.append(svg('path'));parent.prepend(pic)}
+   pic.firstElementChild.setAttribute('d',paths[name]);
+ }
+ many('[data-icon]').forEach(el=>icon(el,el.dataset.icon));
+ const forest=q('.mvr-forest');
+ let seed=91;
+ const random=()=>{seed=(seed*16807)%2147483647;return seed/2147483647};
+ for(const side of [0,1])for(const near of [0,1]){
+   const count=near?64:115;
+   for(let j=0;j<count;j++){
+     const d=(j+random())/count*(near?330:232),x=side?1280-d:d;
+     const y=near?(side?539:570)+d*.34+random()*33:(side?379:366)+d*.35+random()*15;
+     const k=near?(.8+random()*2.8)*(1-d/460):(.25+random()*.84)*(1-d/330);
+     const tree=svg('use');tree.setAttribute('href','#mvr-pine');
+     tree.setAttribute('transform','translate('+x+' '+(y-k*50)+') scale('+k+')');
+     tree.setAttribute('fill',near?(j%2?'#123643':'#0d303b'):'#1b4652');forest.append(tree);
+   }
+ }
+ const br=String.fromCharCode(10),ticks=String.fromCharCode(96).repeat(3),code=q('.mvr-lines code').textContent;
+ const tableData=many('tr',q('.mvr-table')).map(row=>Array.from(row.cells).map(cell=>cell.innerText||cell.textContent));
+ const heads=docs.map(doc=>many('section',doc).map((s,j)=>j?q('h2',s).textContent:'概述'));
+ const plain=docs.map(doc=>many('section',doc).map((s,j)=>{
+   let out=[(j?'## ':'# ')+q('h1,h2',s).textContent,''];
+   for(const el of s.children){
+     if(el.matches('p,h3,blockquote')){
+       const clone=el.cloneNode(true),tick=String.fromCharCode(96);
+       many('code',clone).forEach(n=>n.replaceWith(tick+n.textContent+tick));
+       many('[data-doc]',clone).forEach(n=>n.replaceWith('['+n.textContent+'](./'+fileNames[+n.dataset.doc]+(n.dataset.to?'#'+heads[+n.dataset.doc][+n.dataset.to]:'')+')'));
+       out.push((el.matches('blockquote')?'> ':el.matches('h3')?'### ':'')+clone.textContent,'');
+     }
+     if(el.querySelector('.mvr-graphsrc'))out.push(ticks+'mermaid',...q('.mvr-graphsrc',el).textContent.split(br),ticks,'');
+     if(el.classList.contains('mvr-code'))out.push(ticks+'ts',...code.split(br),ticks,'');
+     if(el.classList.contains('mvr-table'))out.push(...[tableData[0],tableData[0].map(()=> '---'),...tableData.slice(1)].map(row=>'| '+row.join(' | ')+' |'),'');
+     if(el.classList.contains('mvr-picture'))out.push('![湖泊与雪山](./alpine-lake.png)','');
+   }
+   return out;
+ }));
+ const makeTab=(part=0)=>({doc:0,part,raw:false,offset:0});
+ const start=()=>({tab:0,tabs:[makeTab(),makeTab(3)],size:15,spacing:'normal',theme:'auto',left:null,right:true,pane:'outline',wrap:false,folded:false});
+ let state=start();
+
+ const current=()=>state.tabs[state.tab],compact=()=>root.dataset.screen==='narrow'||frame.clientWidth<605,mobile=()=>frame.clientWidth<=550;
+ let records=[{back:[],forward:[]},{back:[],forward:[]}],expected=0,focusReturn,hitIndex=0,hits=[];
+ const hist=()=>records[state.tab];
+ const anchors=()=>current().raw?many('.mvr-heading',raw):many('section',docs[current().doc]);
+ const yOf=el=>el.getBoundingClientRect().top-page.getBoundingClientRect().top+page.scrollTop;
+ const maxScroll=()=>Math.max(0,page.scrollHeight-page.clientHeight);
+ function progress(){
+   const pct=maxScroll()?Math.round(page.scrollTop/maxScroll()*100):0;
+   q('.mvr-percent').textContent=pct+'%';q('.mvr-ratio i').style.width=pct+'%';
+ }
+ function restore(){
+   const t=current(),a=anchors()[t.part];
+   if(!a)return;
+   tableArrows();
+   page.scrollTop=Math.max(0,yOf(a)-(t.part?22:yOf(anchors()[0]))+t.offset);
+   expected=page.scrollTop;progress();
+ }
+ function labels(){
+   const t=current();
+   many('[data-tab]').forEach((b,k)=>{
+     const entry=state.tabs[k],label=heads[entry.doc][entry.part];
+     pressed(b,k===state.tab);
+     q('b',b).textContent=fileNames[entry.doc];q('small',b).textContent=label;
+     b.setAttribute('aria-label',fileNames[entry.doc]+' · '+label+(entry.raw?' · 源码':''));
+     if(q('small',b).scrollWidth>q('small',b).clientWidth+1)b.title=b.getAttribute('aria-label');else b.removeAttribute("title");
+   });
+   many('.mvr-list button').forEach(b=>b.setAttribute('aria-current',String(+b.dataset.doc===t.doc)));
+   many('[data-head]').forEach(b=>b.setAttribute('aria-current',String(+b.dataset.head===t.part)));
+   q('.mvr-path').textContent='技术文档  ›  '+fileNames[t.doc]+'  ›  '+heads[t.doc][t.part];
+   pressed(bar('view'),!t.raw);pressed(bar('raw'),t.raw);
+   for(const way of ['back','forward'])bar(way).disabled=hist()[way].length===0;
+ }
+ function scrollSync(){
+   if(Math.abs(expected-page.scrollTop)<.6)return;
+   expected=page.scrollTop;
+   const t=current(),arr=anchors();
+   const k=maxScroll()>0&&expected>=maxScroll()-1?arr.length-1:Math.max(0,arr.filter(a=>yOf(a)<=expected+50).length-1);
+   t.part=k;t.offset=expected-yOf(arr[k])+(k?22:yOf(arr[0]));labels();progress();
+ }
+ page.addEventListener('scroll',scrollSync,{passive:true});
+ function filterFiles(){
+   let count=0,kept=false;
+   many('.mvr-list button').forEach(b=>{
+     b.hidden=!fileNames[+b.dataset.doc].toLowerCase().includes(filter.value.trim().toLowerCase());
+     if(!b.hidden)count++;else if(+b.dataset.doc===current().doc)kept=true;
+   });
+   q('.mvr-nil').hidden=count>0;q('.mvr-current').hidden=!kept;q('.mvr-current strong').textContent=fileNames[current().doc];
+ }
+ filter.addEventListener('input',filterFiles);
+ function rails(){
+   const both=!compact(),parent=both?right:left;
+   if(toc.parentElement!==parent)parent.append(toc);
+   left.hidden=!(state.left??!mobile());right.hidden=!both||!state.right;
+   bar('right').hidden=!both;bar('left').setAttribute('aria-expanded',String(!left.hidden));bar('right').setAttribute('aria-expanded',String(!right.hidden));
+   q('.mvr-switch').hidden=both;q('.mvr-files').hidden=!both&&state.pane!=='files';
+   toc.hidden=!both&&state.pane!=='outline';many('[data-pane]').forEach(b=>pressed(b,b.dataset.pane===state.pane));
+   filterFiles();
+ }
+ function tableArrows(){
+   const el=q('.mvr-tablebody'),m=el.scrollWidth-el.clientWidth;
+   q('.mvr-pan').hidden=m<=1;bar('panleft').disabled=el.scrollLeft<1;bar('panright').disabled=el.scrollLeft>=m-1;
+ }
+ q('.mvr-tablebody').addEventListener('scroll',tableArrows,{passive:true});
+ const system=matchMedia('(prefers-color-scheme: dark)');
+ function appearance(){
+   const dark=state.theme==='dark'||(state.theme==='auto'&&system.matches);
+   frame.style.colorScheme=dark?'dark':'light';document.documentElement.style.colorScheme=frame.style.colorScheme;
+   icon(bar('theme'),dark?'sun':'moon');bar('theme').setAttribute('aria-label',dark?'切换浅色主题':'切换深色主题');
+   frame.style.setProperty('--type-size',state.size+'px');
+   frame.style.setProperty('--profile',({compact:0.91,normal:1,open:1.14})[state.spacing]);
+   q('output',pop).textContent=state.size;bar('less').disabled=state.size===13;bar('more').disabled=state.size===19;
+   many('[data-space]').forEach(b=>pressed(b,b.dataset.space===state.spacing));
+   q('.mvr-lines').classList.toggle('wrapped',state.wrap);pressed(bar('wrap'),state.wrap);
+   q('.mvr-lines').hidden=state.folded;bar('unfold').hidden=!state.folded;icon(bar('fold'),state.folded?'down':'up');bar('fold').setAttribute('aria-expanded',String(!state.folded));
+ }
+ system.addEventListener('change',appearance);
+ function render(){
+   const t=current();appearance();rails();
+   if(list.dataset.key!==String(t.doc)){
+     list.dataset.key=String(t.doc);list.replaceChildren();
+     heads[t.doc].forEach((name,k)=>{const b=document.createElement('button');b.type='button';b.dataset.head=k;b.textContent=name;list.append(b)});
+   }
+   docs.forEach((doc,k)=>doc.hidden=t.raw||k!==t.doc);
+   raw.hidden=!t.raw;
+   if(t.raw&&raw.dataset.doc!==String(t.doc)){
+     raw.dataset.doc=String(t.doc);raw.replaceChildren();
+     for(const lines of plain[t.doc])lines.forEach((text,k)=>{const div=document.createElement('div');div.textContent=text;if(k===0)div.className='mvr-heading';raw.append(div)});
+   }
+   labels();restore();
+ }
+ function visit(doc,part=0){
+   const t=current(),h=hist();
+   h.back.push({...t});if(h.back.length>30)h.back.shift();h.forward=[];
+   Object.assign(t,{doc,part,offset:0});if(mobile())state.left=false;
+ }
+ function move(way){
+   const h=hist();if(!h[way].length)return;
+   h[way==='back'?'forward':'back'].push({...current()});Object.assign(current(),h[way].pop());
+ }
+ function clearMarks(){
+   many('mark',page).forEach(m=>{const par=m.parentNode;m.replaceWith(document.createTextNode(m.textContent));par.normalize()});hits=[];
+ }
+ function findAt(i){
+   hits.forEach(el=>el.classList.remove('mvr-focus'));
+   if(hits.length){
+     hitIndex=(i+hits.length)%hits.length;const el=hits[hitIndex];el.classList.add('mvr-focus');
+     page.scrollTop=yOf(el)-page.clientHeight*.32;scrollSync();
+   }
+   q('output',finder).textContent=hits.length?(hitIndex+1)+' / '+hits.length:search.value.trim()?'无结果':'';
+   bar('after').disabled=bar('prior').disabled=!hits.length;
+ }
+ function findText(){
+   clearMarks();const term=search.value.trim().toLowerCase();
+   if(term){
+     const walker=document.createTreeWalker(current().raw?raw:docs[current().doc],NodeFilter.SHOW_TEXT);
+     const nodes=[];while(walker.nextNode())nodes.push(walker.currentNode);
+     for(const n of nodes){
+       if(n.parentElement.closest('svg,.mvr-meta,.mvr-pan,.mvr-unfold,[hidden]'))continue;
+       const s=n.nodeValue,lower=s.toLowerCase();let idx=lower.indexOf(term),p=0;
+       if(idx<0)continue;const frag=document.createDocumentFragment();
+       while(idx>=0){const mark=document.createElement('mark');mark.textContent=s.slice(idx,idx+term.length);hits.push(mark);frag.append(s.slice(p,idx),mark);p=idx+term.length;idx=lower.indexOf(term,p)}
+       frag.append(s.slice(p));n.replaceWith(frag);
+     }
+   }
+   findAt(0);
+ }
+ function toggleFind(on){
+   finder.hidden=!on;pressed(bar('find'),on);clearMarks();search.value='';findAt(0);
+   if(on)search.focus();else bar('find').focus();
+ }
+ search.addEventListener('input',findText);
+ search.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();findAt(hitIndex+(e.shiftKey?-1:1))}});
+ function setPop(on){pop.hidden=!on;bar('type').setAttribute('aria-expanded',String(on))}
+ function openCopy(kind,button){
+   focusReturn=button;
+   q('strong',copy).textContent=kind==='code'?'复制代码':'复制表格';
+   const field=q('textarea',copy);field.value=kind==='code'?code:tableData.map(row=>row.join(String.fromCharCode(9))).join(br);
+   copy.hidden=false;field.focus();field.select();
+ }
+ function closeCopy(){copy.hidden=true;focusReturn?.focus({preventScroll:true})}
+ let scale=1,x=0,y=0,imgW=1280,imgH=720,drag=null;
+ function draw(){
+   const maxX=Math.max(0,(imgW*scale-canvas.clientWidth)/2+24),maxY=Math.max(0,(imgH*scale-canvas.clientHeight)/2+24);
+   x=Math.max(-maxX,Math.min(maxX,x));y=Math.max(-maxY,Math.min(maxY,y));
+   media.style.transform='translate('+x+'px,'+y+'px) scale('+scale+')';
+   q('output',overlay).textContent=Math.round(scale*100)+'%';
+   pressed(bar('actual'),scale===1);pressed(bar('fit'),Math.abs(scale-fitScale())<.001);
+ }
+ function fitScale(){return Math.min((canvas.clientWidth-36)/imgW,(canvas.clientHeight-36)/imgH,1)}
+ function setZoom(n,ox=0,oy=0){
+   const z=Math.max(.1,Math.min(n,5));x=ox-(ox-x)*z/scale;y=oy-(oy-y)*z/scale;scale=z;draw();
+ }
+ function fit(actual=false){scale=actual?1:fitScale();x=0;y=0;draw()}
+ function openMedia(kind,b){
+   const picture=kind==='picture';focusReturn=b;
+   const clone=q(picture?'.mvr-art svg':'.mvr-flow').cloneNode(true);
+   if(picture){
+     many('[id]',clone).forEach(el=>el.id+='-viewer');
+     many('[fill^="url"]',clone).forEach(el=>el.setAttribute('fill',el.getAttribute('fill').replace(')','-viewer)')));
+     many('use',clone).forEach(el=>el.setAttribute('href','#mvr-pine-viewer'));
+   }
+   imgW=picture?1280:1024;imgH=picture?720:300;
+   media.style.width=imgW+'px';media.style.height=imgH+'px';media.replaceChildren(clone);
+   q('strong',overlay).textContent=picture?'alpine-lake.png':'处理流程 · Mermaid';
+   overlay.hidden=false;fit();bar('dismiss').focus({preventScroll:true});
+ }
+ function closeMedia(){overlay.hidden=true;drag=null;media.replaceChildren();focusReturn?.focus({preventScroll:true})}
+ canvas.addEventListener('wheel',e=>{e.preventDefault();e.stopPropagation();const box=canvas.getBoundingClientRect();setZoom(scale*(e.deltaY>0?.9:1.12),e.clientX-box.left-box.width/2,e.clientY-box.top-box.height/2)},{passive:false});
+ canvas.addEventListener('pointerdown',e=>{drag=[e.clientX-x,e.clientY-y];canvas.setPointerCapture(e.pointerId)});
+ canvas.addEventListener('pointermove',e=>{if(drag){x=e.clientX-drag[0];y=e.clientY-drag[1];draw()}});
+ for(const name of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(name,()=>drag=null);
+ canvas.addEventListener('dblclick',()=>fit(Math.abs(scale-fitScale())<.001));
+ root.addEventListener('click',e=>{
+   const button=e.target.closest('button');
+   if(!pop.hidden&&!pop.contains(e.target)&&button!==bar('type'))setPop(false);
+   if(!copy.hidden&&!copy.contains(e.target)){closeCopy();return}
+   if(!button){
+     if(mobile()&&!left.hidden&&page.contains(e.target)){state.left=false;rails();restore();}
+     return;
+   }
+   const d=button.dataset,a=d.act,t=current();
+   if(d.open){openMedia(d.open,button);return}
+   if(d.copy){openCopy(d.copy,button);return}
+   if(a==='cancelcopy'){closeCopy();return}
+   if(!overlay.hidden){
+     if(a==='dismiss')closeMedia();
+     if(a==='fit'||a==='actual')fit(a==='actual');
+     if(a==='zoomin'||a==='zoomout')setZoom(scale*(a==='zoomin'?1.25:.8));
+     return;
+   }
+   if(a==='type'){setPop(pop.hidden);return}
+   if(a==='open'){state.left=true;state.pane='files';rails();filter.focus();filter.select();restore();return}
+   if(a==='clear'){filter.value='';filterFiles();filter.focus();return}
+   if(a==='panleft'||a==='panright'){q('.mvr-tablebody').scrollBy({left:(a==='panleft'?-1:1)*205,behavior:'smooth'});return}
+   if(a==='find'||a==='endfind'){toggleFind(a==='find'&&finder.hidden);return}
+   if(a==='prior'||a==='after'){findAt(hitIndex+(a==='prior'?-1:1));return}
+   if(d.tab!=null||d.head!=null||d.doc!=null||['raw','view','back','forward'].includes(a)){
+     if(!finder.hidden)toggleFind(false);
+   }
+   if(d.tab!=null){state.tab=+d.tab;if(mobile())state.left=false}
+   else if(d.doc!=null)visit(+d.doc,+(d.to||0));
+   else if(d.head!=null)visit(t.doc,+d.head);
+   else if(d.pane)state.pane=d.pane;
+   else if(d.space)state.spacing=d.space;
+   else if(a==='forward'||a==='back')move(a);
+   else if(a==='view'||a==='raw'){if(t.raw===(a==='raw'))return;t.raw=a==='raw';t.offset=0}
+   else if(a==='theme')state.theme=frame.style.colorScheme==='dark'?'light':'dark';
+   else if(a==='left')state.left=left.hidden;
+   else if(a==='right')state.right=right.hidden;
+   else if(a==='more'||a==='less')state.size=Math.max(13,Math.min(19,state.size+(a==='more'?1:-1)));
+   else if(a==='wrap')state.wrap=!state.wrap;
+   else if(a==='fold'||a==='unfold')state.folded=!state.folded;
+   else if(a==='graphsrc'){
+     const src=q('.mvr-graphsrc');src.hidden=!src.hidden;q('.mvr-graph').hidden=!src.hidden;pressed(button,!src.hidden);
+     return;
+   }
+   render();
+ });
+ root.addEventListener('keydown',e=>{
+   const key=e.key;
+   if(!overlay.hidden){
+     if(key==='Escape')closeMedia();
+     else if(key==='+'||key==='=')setZoom(scale*1.25);
+     else if(key==='-')setZoom(scale*.8);
+     else if(key==='0'||key==='1')fit(key==='1');
+     else if(key.startsWith('Arrow')){x+=key==='ArrowRight'?-45:key==='ArrowLeft'?45:0;y+=key==='ArrowDown'?-45:key==='ArrowUp'?45:0;draw()}
+     else if(key==='Tab'){const buttons=many('button',overlay),k=buttons.indexOf(document.activeElement);buttons[(k+(e.shiftKey?-1:1)+buttons.length)%buttons.length].focus()}
+     else return;
+     e.preventDefault();return;
+   }
+   if(key==='Escape'){
+     if(!copy.hidden)closeCopy();
+     else if(!pop.hidden)setPop(false);
+     else if(e.target===filter&&filter.value){filter.value='';filterFiles()}
+     else if(!finder.hidden)toggleFind(false);
+     else if(mobile()&&!left.hidden){state.left=false;rails();bar('left').focus()}
+     return;
+   }
+   if(!copy.hidden)return;
+   if(key==='f'&&e.ctrlKey){e.preventDefault();toggleFind(true)}
+   if(e.altKey&&['ArrowLeft','ArrowRight'].includes(key)){e.preventDefault();bar(key==='ArrowLeft'?'back':'forward').click()}
+ });
+ let width=-1;
+ new ResizeObserver(()=>{
+   if(width===frame.clientWidth)return;
+   width=frame.clientWidth;rails();restore();if(!overlay.hidden)fit();
+ }).observe(frame);
+ new ResizeObserver(tableArrows).observe(q('.mvr-tablebody'));
+ const screens=document.getElementById('mvr-check');
+ const preview={wide:{left:null,right:true},narrow:{left:null,right:true}};
+ root.dataset.screen='wide';
+ for(const b of many('button',screens)){
+   b.addEventListener('click',()=>{
+     preview[root.dataset.screen]={left:state.left,right:state.right};
+     root.dataset.screen=b.dataset.preview;
+     Object.assign(state,preview[root.dataset.screen]);state.pane='outline';
+     for(const other of many('button',screens))pressed(other,other===b);
+     render();
+   });
+ }
+ render();
+})();
+</script>
+</body>
+</html>

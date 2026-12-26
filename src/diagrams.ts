@@ -121,6 +121,17 @@ function fillDiagram(
   node.innerHTML = `${html}<pre class="diagram-source">${escapeHtml(source)}</pre>`;
 }
 
+function showFailure(nodes: HTMLElement[], language: ResolvedLanguage, error: unknown) {
+  for (const node of nodes) {
+    fillDiagram(
+      node,
+      `<p class="diagram-error">${escapeHtml(t(language, "diagramUnavailable"))}</p><button type="button" data-retry-diagram>${escapeHtml(t(language, "retryDiagram"))}</button><pre>${escapeHtml(diagramSource(node))}</pre><p>${escapeHtml(String(error))}</p>`,
+      null,
+      false,
+    );
+  }
+}
+
 export async function loadPreviewImages(
   root: HTMLElement,
   filePath: string,
@@ -129,8 +140,8 @@ export async function loadPreviewImages(
   const images = Array.from(root.querySelectorAll("img"));
   await Promise.all(
     images.map(async (image) => {
-      const src = image.getAttribute("src");
-      if (!src || /^(https?:|data:)/i.test(src) || /\.svg($|\?)/i.test(src)) {
+      const src = image.dataset.originalSrc ?? image.getAttribute("src");
+      if (!src || /^(https?:|data:)/i.test(src) || image.src.startsWith("data:") || image.closest(".diagram")) {
         return;
       }
       try {
@@ -138,12 +149,15 @@ export async function loadPreviewImages(
         if (!isCurrent()) {
           return;
         }
+        image.dataset.originalSrc = src;
+        delete image.dataset.unavailable;
         image.src = dataUrl;
       } catch {
         if (!isCurrent()) {
           return;
         }
         image.alt = image.alt || src;
+        image.dataset.unavailable = "true";
       }
     }),
   );
@@ -154,13 +168,19 @@ export async function renderMermaidDiagrams(
   theme: ResolvedTheme,
   language: ResolvedLanguage,
   isCurrent: () => boolean,
+  retry?: HTMLElement,
 ) {
-  const nodes = diagramNodes(root, "mermaid");
+  const nodes = retry ? [retry] : diagramNodes(root, "mermaid");
   if (nodes.length === 0) {
     return;
   }
 
-  await prepareMermaid(theme);
+  try {
+    await prepareMermaid(theme);
+  } catch (error) {
+    if (isCurrent()) showFailure(nodes, language, error);
+    return;
+  }
   if (!isCurrent()) {
     return;
   }
@@ -221,7 +241,7 @@ export async function renderMermaidDiagrams(
       }
       fillDiagram(
         node,
-        `<p class="diagram-error">${escapeHtml(t(language, "mermaidFailed"))}</p><pre>${escapeHtml(source)}</pre><p>${escapeHtml(String(err))}</p>`,
+        `<p class="diagram-error">${escapeHtml(t(language, "diagramUnavailable"))}</p><button type="button" data-retry-diagram>${escapeHtml(t(language, "retryDiagram"))}</button><pre>${escapeHtml(source)}</pre><p>${escapeHtml(String(err))}</p>`,
         theme,
         false,
       );
@@ -231,7 +251,9 @@ export async function renderMermaidDiagrams(
 
 function plantumlDeps() {
   if (!plantumlDepsPromise) {
-    plantumlDepsPromise = checkPlantumlDeps();
+    plantumlDepsPromise = checkPlantumlDeps().finally(() => {
+      plantumlDepsPromise = null;
+    });
   }
   return plantumlDepsPromise;
 }
@@ -240,15 +262,22 @@ export async function renderPlantumlDiagrams(
   root: HTMLElement,
   language: ResolvedLanguage,
   isCurrent: () => boolean,
+  retry?: HTMLElement,
 ) {
-  const nodes = diagramNodes(root, "plantuml").filter(
+  const nodes = retry ? [retry] : diagramNodes(root, "plantuml").filter(
     (node) => !node.classList.contains("diagram-ready"),
   );
   if (nodes.length === 0) {
     return;
   }
 
-  const deps = await plantumlDeps();
+  let deps: Awaited<ReturnType<typeof plantumlDeps>>;
+  try {
+    deps = await plantumlDeps();
+  } catch (error) {
+    if (isCurrent()) showFailure(nodes, language, error);
+    return;
+  }
   if (!isCurrent()) {
     return;
   }
@@ -266,7 +295,7 @@ export async function renderPlantumlDiagrams(
           : t(language, "plantumlGraphviz");
       fillDiagram(
         node,
-        `<p class="diagram-error">${escapeHtml(reason)}</p><pre>${escapeHtml(source)}</pre>`,
+        `<p class="diagram-error">${escapeHtml(t(language, "diagramUnavailable"))}</p><p>${escapeHtml(reason)}</p><button type="button" data-retry-diagram>${escapeHtml(t(language, "retryDiagram"))}</button><pre>${escapeHtml(source)}</pre>`,
         null,
         false,
       );
@@ -284,7 +313,7 @@ export async function renderPlantumlDiagrams(
       }
       fillDiagram(
         node,
-        `<p class="diagram-error">${escapeHtml(t(language, "plantumlFailed"))}</p><pre>${escapeHtml(source)}</pre><p>${escapeHtml(String(err))}</p>`,
+        `<p class="diagram-error">${escapeHtml(t(language, "diagramUnavailable"))}</p><button type="button" data-retry-diagram>${escapeHtml(t(language, "retryDiagram"))}</button><pre>${escapeHtml(source)}</pre><p>${escapeHtml(String(err))}</p>`,
         null,
         false,
       );

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { LogicalPosition, LogicalSize } from "@tauri-apps/api/dpi";
@@ -18,6 +18,7 @@ import {
   unwatchMarkdown,
   watchMarkdown,
 } from "./api";
+import { enhanceCodeBlocks, rawCode, setCodeFold, setCodeWrap } from "./codeblocks";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { FindBar } from "./components/FindBar";
 import { Icon } from "./components/Icons";
@@ -33,25 +34,50 @@ import {
   renderMermaidDiagrams,
   renderPlantumlDiagrams,
 } from "./diagrams";
-import { applyFigureFitMode, enhanceCodeBlocks, enhanceFigures } from "./figures";
+import { applyFigureFitMode, enhanceFigures } from "./figures";
 import { applyFind, clearFindMarks, collectFindMarks } from "./find";
 import { resolveLanguage, t, tFill } from "./i18n";
 import { collectRelatedHrefs, renderMarkdown } from "./markdown";
 import { dirName, fileName, isMarkdownName, samePath } from "./paths";
-import { clampFontScale, DEFAULT_SETTINGS, migrateSettings, READING_WIDTH_PX } from "./settings";
+import {
+  capturePreviewPosition,
+  headingForLine,
+  restorePreviewPosition,
+} from "./position";
+import {
+  createNavigation,
+  emptyPosition,
+  visitHistory,
+  createTab,
+  migrateSession,
+  pushHistory,
+  saveHistoryPosition,
+  selectStartupTab,
+  toSessionTab,
+  touchActivation,
+} from "./session";
+import {
+  clampFontScale,
+  DEFAULT_SETTINGS,
+  LINE_SPACING,
+  migrateSettings,
+  READING_WIDTH_PX,
+} from "./settings";
 import { isTypingTarget, shortcutHint } from "./shortcuts";
 import { formatClock, formatReadingStats, readingStats } from "./stats";
+import { enhanceTables, tableText } from "./tables";
 import type {
   FindMark,
-  HistoryEntry,
   LanguagePreference,
   LightboxPayload,
-  OpenPathOptions,
+  LineSpacing,
   OutlineItem,
+  ReadingPosition,
   ReadingWidth,
   ResolvedTheme,
   Settings,
   SidebarMode,
+  MarkdownFile,
   SiblingFile,
   TabEntry,
   ThemePreference,
@@ -68,23 +94,6 @@ function systemTheme(): ResolvedTheme {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-function applyPendingView(
-  root: HTMLElement,
-  pending: { hash?: string | null; scrollTop?: number } | null,
-) {
-  if (!pending) {
-    return;
-  }
-  if (pending.hash) {
-    const hash = decodeURIComponent(pending.hash);
-    const target = root.querySelector(`#${cssEscape(hash)}`) as HTMLElement | null;
-    target?.scrollIntoView({ block: "start" });
-    flashHeading(target);
-  } else if (typeof pending.scrollTop === "number") {
-    root.scrollTop = pending.scrollTop;
-  }
-}
-
 function flashHeading(node: HTMLElement | null) {
   if (!node) {
     return;
@@ -95,7 +104,7 @@ function flashHeading(node: HTMLElement | null) {
   window.setTimeout(() => node.classList.remove("flash"), 1200);
 }
 
-function clampOutlineWidth(value: number) {
+function clampPaneWidth(value: number) {
   return Math.min(420, Math.max(180, Math.round(value)));
 }
 
@@ -141,30 +150,51 @@ export default function App() {
   const previewRef = useRef<HTMLDivElement | null>(null);
   const sourceRef = useRef<SourceViewHandle | null>(null);
   const outlineRef = useRef<HTMLElement | null>(null);
-  const tabStripRef = useRef<HTMLDivElement | null>(null);
-  const pendingViewRef = useRef<{ hash?: string | null; scrollTop?: number } | null>(null);
+  const pendingViewRef = useRef<{ hash?: string | null; position?: ReadingPosition } | null>(null);
   const enhanceGenerationRef = useRef(0);
+  const navigation = useRef(createNavigation()).current;
+  const documentEpochRef = useRef(0);
+  const reloadTimerRef = useRef<number | null>(null);
+  const loadingTabRef = useRef<string | null>(null);
+  const displayedTabRef = useRef<string | null>(null);
+  const writeQueue = useRef(Promise.resolve(true));
+  const nativeQueue = useRef(Promise.resolve());
+  const initialRestore = useRef(Promise.resolve());
+  const closingRef = useRef(false);
+  const resizeTimerRef = useRef<number | null>(null);
+  const lastPositionRef = useRef<ReadingPosition | null>(null);
+  const userScrolledRef = useRef(false);
+  const outlineLockRef = useRef(false);
+  const sessionReadyRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [ready, setReady] = useState(false);
+  const [tabs, setTabs] = useState<TabEntry[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const activationOrderRef = useRef<string[]>([]);
+  const closedTabsRef = useRef<TabEntry[]>([]);
   const [path, setPath] = useState<string | null>(null);
   const [content, setContent] = useState("");
   const [encoding, setEncoding] = useState("UTF-8");
   const [html, setHtml] = useState("");
   const [outline, setOutline] = useState<OutlineItem[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [findIndex, setFindIndex] = useState(0);
   const [findStats, setFindStats] = useState({ current: 0, total: 0 });
   const [findMarks, setFindMarks] = useState<FindMark[]>([]);
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [historyIndex, setHistoryIndex] = useState(-1);
   const [previewEpoch, setPreviewEpoch] = useState(0);
-  const [tabs, setTabs] = useState<TabEntry[]>([]);
   const [siblings, setSiblings] = useState<SiblingFile[]>([]);
-  const [activeOutlineId, setActiveOutlineId] = useState<string | null>(null);
+  const [activeOutlineId, setOutlineSelection] = useState<string | null>(null);
+  const activeOutlineIdRef = useRef<string | null>(null);
+  const setActiveOutlineId = useCallback((id: string | null) => {
+    activeOutlineIdRef.current = id;
+    setOutlineSelection(id);
+  }, []);
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
-  const [menu, setMenu] = useState<"recent" | "settings" | null>(null);
+  const [menu, setMenu] = useState<"recent" | "settings" | "type" | null>(null);
   const [lightbox, setLightbox] = useState<LightboxPayload | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [progress, setProgress] = useState(0);
@@ -178,34 +208,36 @@ export default function App() {
     null,
   );
   const [themeTick, setThemeTick] = useState(0);
-  const historyIndexRef = useRef(-1);
-  const pathRef = useRef<string | null>(null);
+  const [narrow, setNarrow] = useState(window.innerWidth < 980);
+  const [narrowSidebarOpen, setNarrowSidebarOpen] = useState(true);
   const settingsRef = useRef(settings);
-  const contentRef = useRef(content);
+  const tabsRef = useRef(tabs);
+  const activeTabIdRef = useRef(activeTabId);
+  const pathRef = useRef(path);
+  const reloadingRef = useRef(0);
+  const outlineRefState = useRef(outline);
   const findQueryRef = useRef(findQuery);
   const findIndexRef = useRef(findIndex);
-  const outlineRefState = useRef(outline);
-  const tabsRef = useRef(tabs);
-  const closedTabsRef = useRef<string[]>([]);
   const findOpenRef = useRef(findOpen);
+  const viewModeRef = useRef<ViewMode>("preview");
 
   const language = resolveLanguage(settings.language);
-  const theme: ResolvedTheme =
-    settings.theme === "system" ? systemTheme() : settings.theme;
+  const theme: ResolvedTheme = settings.theme === "system" ? systemTheme() : settings.theme;
+  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
+  const viewMode = activeTab?.viewMode ?? "preview";
+  viewModeRef.current = viewMode;
   void themeTick;
 
-  useEffect(() => {
-    historyIndexRef.current = historyIndex;
-  }, [historyIndex]);
-  useEffect(() => {
-    pathRef.current = path;
-  }, [path]);
   useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
   useEffect(() => {
-    contentRef.current = content;
-  }, [content]);
+    pathRef.current = path;
+  }, [path]);
+
+  useEffect(() => {
+    outlineRefState.current = outline;
+  }, [outline]);
   useEffect(() => {
     findQueryRef.current = findQuery;
   }, [findQuery]);
@@ -213,23 +245,8 @@ export default function App() {
     findIndexRef.current = findIndex;
   }, [findIndex]);
   useEffect(() => {
-    outlineRefState.current = outline;
-  }, [outline]);
-  useEffect(() => {
-    tabsRef.current = tabs;
-  }, [tabs]);
-  useEffect(() => {
     findOpenRef.current = findOpen;
   }, [findOpen]);
-
-  const persist = useCallback(async (next: Settings) => {
-    setSettings(next);
-    try {
-      await saveSettings(next);
-    } catch {
-      // Keep UI usable even if settings cannot be written.
-    }
-  }, []);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((toast) => toast.id !== id));
@@ -269,35 +286,101 @@ export default function App() {
     [],
   );
 
+  const snapshotSession = useCallback(
+    (nextTabs = tabsRef.current, nextActive = activeTabIdRef.current) => ({
+      ...settingsRef.current,
+      lastFile: nextTabs.find((tab) => tab.id === nextActive)?.path ?? null,
+      viewMode: nextTabs.find((tab) => tab.id === nextActive)?.viewMode ?? settingsRef.current.viewMode,
+      openTabs: nextTabs.map((tab) => tab.path),
+      session: {
+        version: 2,
+        tabs: nextTabs.map(toSessionTab),
+        activeTabId: nextActive,
+        activationOrder: activationOrderRef.current,
+        closedTabs: closedTabsRef.current.map(toSessionTab),
+      },
+    }),
+    [],
+  );
+
+  const persist = useCallback(
+    function save(next: Settings): Promise<boolean> {
+      if (!sessionReadyRef.current) return Promise.resolve(false);
+      setSettings(next);
+      settingsRef.current = next;
+      // Window events, preferences and reading progress share one settings file.
+      writeQueue.current = writeQueue.current.then(async () => {
+        try {
+          await saveSettings(next);
+          setToasts((prev) => prev.some((toast) => toast.key === "save-failed")
+            ? prev.filter((toast) => toast.key !== "save-failed") : prev);
+          return true;
+        } catch {
+          if (!closingRef.current) {
+            const locale = resolveLanguage(next.language);
+            pushToast("error", t(locale, "saveFailed"), [
+              { label: t(locale, "retrySave"), onClick: () => void save(snapshotSession()) },
+            ], "save-failed");
+          }
+          return false;
+        }
+      });
+      return writeQueue.current;
+    },
+    [pushToast, snapshotSession],
+  );
+
+  const persistSession = useCallback(async () => {
+    return persist(snapshotSession());
+  }, [persist, snapshotSession]);
+
+  const scheduleSave = useCallback(() => {
+    if (!sessionReadyRef.current) {
+      return;
+    }
+    if (closingRef.current) return;
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      void persistSession();
+    }, 400);
+  }, [persistSession]);
+
   const updateTitle = useCallback(async (filePath: string | null) => {
     const title = filePath ? `${fileName(filePath)} - Markdown Viewer` : "Markdown Viewer";
     await appWindow()?.setTitle(title);
   }, []);
 
-  const applyMarkdown = useCallback((source: string, preserveScroll: boolean) => {
-    const previousScroll = previewRef.current?.scrollTop ?? 0;
+  const prepareDocument = useCallback((source: string) => {
     const rendered = renderMarkdown(source);
-    if (preserveScroll && !pendingViewRef.current?.hash) {
-      pendingViewRef.current = { scrollTop: previousScroll };
-    }
-    setHtml(
-      DOMPurify.sanitize(rendered.html, {
-        ADD_ATTR: ["id", "checked", "disabled", "data-diagram-type", "data-copy"],
-      }),
-    );
-    setOutline(rendered.outline);
-    setPreviewEpoch((value) => value + 1);
+    const sanitized = DOMPurify.sanitize(rendered.html, {
+        ADD_ATTR: [
+          "id",
+          "checked",
+          "disabled",
+          "hidden",
+          "data-diagram-type",
+          "data-copy",
+          "data-wrap",
+          "data-fold",
+          "data-copy-table",
+          "data-source-line",
+          "data-source-end",
+          "data-retry-diagram",
+        ],
+      });
+    return { html: sanitized, outline: rendered.outline };
   }, []);
 
-  const refreshSiblings = useCallback(async (filePath: string) => {
-    try {
-      setSiblings(await listMarkdownSiblings(filePath));
-    } catch {
-      setSiblings([]);
-    }
+  const refreshSiblings = useCallback(async (filePath: string, current: () => boolean) => {
+    const files = await listMarkdownSiblings(filePath).catch(() => []);
+    if (current()) setSiblings(files);
   }, []);
 
+  const recentRequestRef = useRef(0);
   const refreshRecentExists = useCallback(async (files: string[]) => {
+    const request = ++recentRequestRef.current;
     if (files.length === 0) {
       setRecentExists({});
       return;
@@ -308,135 +391,297 @@ export default function App() {
       files.forEach((file, index) => {
         next[file] = flags[index] ?? false;
       });
-      setRecentExists(next);
+      if (request === recentRequestRef.current) setRecentExists(next);
     } catch {
-      setRecentExists({});
+      if (request === recentRequestRef.current) setRecentExists({});
     }
   }, []);
 
-  const currentScrollTop = () => {
-    if (settingsRef.current.viewMode === "source") {
-      return 0;
+  const capturePosition = useCallback((): ReadingPosition => {
+    const mode = viewModeRef.current;
+    const current = tabsRef.current.find((tab) => tab.id === activeTabIdRef.current);
+    const fallback = current?.position ?? emptyPosition(mode);
+    if (!current || current.id !== displayedTabRef.current || current.loadError) return fallback;
+    if (mode === "source") {
+      const view = sourceRef.current;
+      if (!view) return fallback;
+      const line = view.getTopLine();
+      return {
+        mode,
+        headingId: headingForLine(outlineRefState.current, line)?.id ?? null,
+        sourceLine: line,
+        blockKey: view.getLineKey(line),
+        blockOffset: view.getLineOffset(),
+        scrollTop: view.getScrollTop(),
+      };
     }
-    return previewRef.current?.scrollTop ?? 0;
-  };
+    const root = previewRef.current;
+    if (!root) return fallback;
+    const position = capturePreviewPosition(root, mode, null);
+    position.headingId = headingForLine(outlineRefState.current, position.sourceLine)?.id ?? null;
+    return position;
+  }, []);
 
-  const openPath = useCallback(
-    async (nextPath: string, options?: OpenPathOptions) => {
-      const target = options?.target ?? "current";
-      try {
-        const file = await readMarkdown(nextPath);
-        const previousPath = pathRef.current;
-        const currentScroll = currentScrollTop();
-        pendingViewRef.current = {
-          hash: options?.hash,
-          scrollTop: options?.restoreScroll ?? (options?.hash ? undefined : 0),
-        };
-        setPath(file.path);
-        setContent(file.content);
-        setEncoding(file.encoding.toUpperCase());
-        applyMarkdown(file.content, false);
-        await watchMarkdown(file.path, collectRelatedHrefs(file.content));
-        await updateTitle(file.path);
-        await refreshSiblings(file.path);
+  const rememberActivePosition = useCallback(() => {
+    const id = activeTabIdRef.current;
+    if (!id || displayedTabRef.current !== id) return;
+    const position = capturePosition();
+    lastPositionRef.current = position;
+    // The selected section can differ from the top paragraph near the end of a page.
+    const visibleHeading = activeOutlineIdRef.current ?? position.headingId;
+    const heading = outlineRefState.current.find((item) => item.id === visibleHeading)?.text ?? null;
+    const current = tabsRef.current.find((tab) => tab.id === id);
+    if (!current || current.loadError) return;
+    const saved = saveHistoryPosition({ ...current, position, heading });
+    tabsRef.current = tabsRef.current.map((tab) => tab.id === id ? saved : tab);
+    if (current.heading !== heading) setTabs(tabsRef.current);
+    scheduleSave();
+  }, [capturePosition, scheduleSave]);
 
-        const prevTabs = tabsRef.current;
-        let nextTabs = prevTabs;
-        if (!prevTabs.some((tab) => samePath(tab.path, file.path))) {
-          if (target === "new" || prevTabs.length === 0 || !previousPath) {
-            nextTabs = [...prevTabs, { path: file.path, title: fileName(file.path) }];
-          } else {
-            nextTabs = prevTabs.map((tab) =>
-              samePath(tab.path, previousPath)
-                ? { path: file.path, title: fileName(file.path) }
-                : tab,
-            );
-          }
-        }
-        tabsRef.current = nextTabs;
-        setTabs(nextTabs);
+  const restorePendingView = useCallback(() => {
+    const pending = pendingViewRef.current;
+    if (!pending || userScrolledRef.current || !displayedTabRef.current) {
+      return;
+    }
+    if (viewModeRef.current === "source") {
+      const position = pending.position ?? emptyPosition("source");
+      const headingLine = outlineRefState.current.find((item) => item.id === position.headingId)?.line;
+      sourceRef.current?.restoreLine(position, headingLine, () =>
+        pendingViewRef.current === pending && !userScrolledRef.current);
+      return;
+    }
+    const root = previewRef.current;
+    if (!root) {
+      return;
+    }
+    if (pending.hash) {
+      restorePreviewPosition(root, pending.position ?? capturePreviewPosition(root, "preview", null), pending.hash);
+      const heading = root.querySelector(`#${cssEscape(pending.hash)}`) as HTMLElement | null;
+      flashHeading(heading);
+      pending.hash = null;
+      pending.position = capturePreviewPosition(root, "preview", heading?.id ?? null);
+      return;
+    }
+    if (pending.position) {
+      restorePreviewPosition(root, pending.position);
+    }
+  }, []);
 
-        const nextRecent = [
-          file.path,
-          ...settingsRef.current.recentFiles.filter((item) => item !== file.path),
-        ].slice(0, 10);
-        await persist({
-          ...settingsRef.current,
-          lastFile: file.path,
-          recentFiles: nextRecent,
-          openTabs: nextTabs.map((tab) => tab.path),
-        });
+  const replaceTabs = useCallback((next: TabEntry[]) => {
+    tabsRef.current = next;
+    setTabs(next);
+  }, []);
 
-        if (options?.pushHistory !== false) {
-          setHistory((prev) => {
-            const trimmed = prev.slice(0, historyIndexRef.current + 1);
-            if (trimmed.length > 0) {
-              trimmed[trimmed.length - 1] = {
-                ...trimmed[trimmed.length - 1],
-                scrollTop: currentScroll,
-              };
-            }
-            const nextHistory = [
-              ...trimmed,
-              { path: file.path, hash: options?.hash ?? null, scrollTop: options?.restoreScroll ?? 0 },
-            ];
-            setHistoryIndex(nextHistory.length - 1);
-            return nextHistory;
-          });
-        }
-      } catch (err) {
-        pushToast("error", typeof err === "string" ? err : t(language, "openFailed"));
+  const selectTab = useCallback((id: string | null, restore = false) => {
+    activeTabIdRef.current = id;
+    setActiveTabId(id);
+    if (!restore && id) {
+      activationOrderRef.current = touchActivation(activationOrderRef.current, id);
+    }
+    scheduleSave();
+  }, [scheduleSave]);
+
+  // Tauri owns a single watcher and window title. Complete native changes in
+  // order so an already dispatched watch cannot replace the next document's.
+  const updateNative = useCallback((file: MarkdownFile | null, title: string | null) => {
+    const id = activeTabIdRef.current;
+    const epoch = documentEpochRef.current;
+    const current = () => activeTabIdRef.current === id && epoch === documentEpochRef.current;
+    nativeQueue.current = nativeQueue.current.then(async () => {
+      if (!current()) return;
+      await updateTitle(title).catch(() => undefined);
+      if (!current()) return;
+      if (!file) {
+        await unwatchMarkdown();
+        return;
       }
-    },
-    [applyMarkdown, language, persist, pushToast, refreshSiblings, updateTitle],
-  );
+      try {
+        await watchMarkdown(file.path, collectRelatedHrefs(file.content));
+      } catch {
+        await unwatchMarkdown();
+        if (current()) pushToast("error", t(language, "watchFailed"));
+      }
+    });
+  }, [language, pushToast, updateTitle]);
+
+  const clearDocument = useCallback((filePath: string | null, error: string | null = null) => {
+    displayedTabRef.current = null;
+    documentEpochRef.current++;
+    if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
+    enhanceGenerationRef.current++;
+    pendingViewRef.current = null;
+    lastPositionRef.current = null;
+    pathRef.current = filePath;
+    setPath(filePath);
+    setContent("");
+    setHtml("");
+    setOutline([]);
+    setActiveOutlineId(null);
+    setSiblings([]);
+    setLoadError(error);
+    setReloadLabel(null);
+    setProgress(0);
+    setLightbox(null);
+    if (!filePath || error) updateNative(null, filePath);
+  }, [setActiveOutlineId, updateNative]);
+
+  const showDocument = useCallback((
+    tab: TabEntry,
+    file: MarkdownFile,
+    rendered: ReturnType<typeof prepareDocument>,
+    hash?: string | null,
+  ) => {
+    loadingTabRef.current = null;
+    const heading = rendered.outline.find((item) => item.id === hash);
+    const position = hash
+      ? { ...emptyPosition(tab.viewMode), headingId: hash, sourceLine: heading?.line ?? 1 }
+      : tab.position;
+    const loaded = saveHistoryPosition({
+      ...tab, position, path: file.path, title: fileName(file.path), loadError: null,
+      heading: rendered.outline.find((item) => item.id === position.headingId)?.text ?? tab.heading,
+    });
+    const existing = tabsRef.current.some((item) => item.id === tab.id);
+    replaceTabs(existing
+      ? tabsRef.current.map((item) => item.id === tab.id ? loaded : item)
+      : [...tabsRef.current, loaded]);
+    enhanceGenerationRef.current++;
+    displayedTabRef.current = null;
+    outlineLockRef.current = false;
+    userScrolledRef.current = false;
+    pendingViewRef.current = { hash, position };
+    lastPositionRef.current = position;
+    pathRef.current = file.path;
+    setPath(file.path);
+    setContent(file.content);
+    setEncoding(file.encoding.toUpperCase());
+    setLoadError(null);
+    setReloadLabel(null);
+    setHtml(rendered.html);
+    setOutline(rendered.outline);
+    setActiveOutlineId(null);
+    setLightbox(null);
+    setPreviewEpoch((value) => value + 1);
+    setSiblings([]);
+    if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
+    const current = ++documentEpochRef.current;
+    void refreshSiblings(file.path, () => current === documentEpochRef.current && tab.id === activeTabIdRef.current);
+    updateNative(file, file.path);
+    scheduleSave();
+  }, [refreshSiblings, replaceTabs, scheduleSave, setActiveOutlineId, updateNative]);
+
+  const activateTab = useCallback(async (tabId: string, options?: { restore?: boolean }) => {
+    const tab = tabsRef.current.find((item) => item.id === tabId);
+    if (!tab) return;
+    const current = navigation.begin();
+    if (displayedTabRef.current === tabId) {
+      if (!options?.restore) selectTab(tabId);
+      return;
+    }
+    rememberActivePosition();
+    selectTab(tabId, options?.restore);
+    loadingTabRef.current = tabId;
+    clearDocument(tab.path);
+    try {
+      const file = await readMarkdown(tab.path);
+      if (!current() || activeTabIdRef.current !== tabId) return;
+      loadingTabRef.current = null;
+      const latest = tabsRef.current.find((item) => item.id === tabId);
+      if (latest) showDocument(latest, file, prepareDocument(file.content));
+    } catch (error) {
+      if (!current() || activeTabIdRef.current !== tabId) return;
+      const message = typeof error === "string" ? error : t(resolveLanguage(settingsRef.current.language), "openFailed");
+      loadingTabRef.current = null;
+      clearDocument(tab.path, message);
+      replaceTabs(tabsRef.current.map((item) => item.id === tab.id ? { ...item, loadError: message } : item));
+    }
+  }, [clearDocument, language, navigation, prepareDocument, rememberActivePosition, replaceTabs, selectTab, showDocument]);
+
+  const openDocument = useCallback(async (
+    nextPath: string,
+    options?: { target?: "current" | "new"; hash?: string | null; historyIndex?: number },
+  ) => {
+    const current = navigation.begin();
+    const id = activeTabIdRef.current;
+    try {
+      const file = await readMarkdown(nextPath);
+      if (!current() || id !== activeTabIdRef.current) return;
+      const rendered = prepareDocument(file.content);
+      rememberActivePosition();
+      const active = tabsRef.current.find((tab) => tab.id === id);
+      const hash = options?.hash ?? null;
+      let next: TabEntry;
+      if (!active || options?.target === "new") {
+        next = createTab(file.path);
+      } else if (options?.historyIndex != null) {
+        next = visitHistory(active, options.historyIndex);
+      } else {
+        next = pushHistory(active, { path: file.path, hash, position: emptyPosition(active.viewMode) });
+      }
+      selectTab(next.id);
+      showDocument(next, file, rendered, hash);
+      const recentFiles = [file.path, ...settingsRef.current.recentFiles.filter((item) => !samePath(item, file.path))];
+      void persist({ ...snapshotSession(), recentFiles: recentFiles.slice(0, 10) });
+    } catch (error) {
+      if (!current()) return;
+      pushToast("error", typeof error === "string" ? error : t(language, "openFailed"));
+      // A failed foreground open may have superseded a lazy tab restore.
+      if (id && loadingTabRef.current === id) void activateTab(id, { restore: true });
+    }
+  }, [activateTab, language, navigation, persist, prepareDocument, pushToast, rememberActivePosition, selectTab, showDocument, snapshotSession]);
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    initialRestore.current = (async () => {
       try {
-        const mermaidWarmup = prepareMermaid(systemTheme());
-        const loaded = migrateSettings(await loadSettings().catch(() => DEFAULT_SETTINGS));
+        const loaded = migrateSettings(await loadSettings());
         if (cancelled) {
           return;
         }
         setSettings(loaded);
+        settingsRef.current = loaded;
         const win = appWindow();
-        if (win && loaded.window) {
-          await win.setSize(new LogicalSize(loaded.window.width, loaded.window.height));
-          if (loaded.window.x != null && loaded.window.y != null) {
-            await win.setPosition(new LogicalPosition(loaded.window.x, loaded.window.y));
+        const state = loaded.window;
+        if (win && state) {
+          await win.setSize(new LogicalSize(state.width, state.height)).catch(() => undefined);
+          if (state.x != null && state.y != null) {
+            await win.setPosition(new LogicalPosition(state.x, state.y)).catch(() => undefined);
           }
-          if (loaded.window.maximized) {
-            await win.maximize();
-          }
+          if (state.maximized) await win.maximize().catch(() => undefined);
         }
-        const resolvedTheme: ResolvedTheme =
-          loaded.theme === "system" ? systemTheme() : loaded.theme;
-        await Promise.all([mermaidWarmup, prepareMermaid(resolvedTheme)]);
-        if (cancelled) {
-          return;
-        }
-        setReady(true);
         const startup = await getStartupFile().catch(() => null);
-        const initial = startup || loaded.lastFile;
-        if (loaded.openTabs.length > 0) {
-          setTabs(loaded.openTabs.map((item) => ({ path: item, title: fileName(item) })));
+        if (cancelled) return;
+        const migrated = migrateSession(loaded);
+        let selected = selectStartupTab(
+          migrated.tabs, migrated.activationOrder, migrated.activeTabId, startup,
+        );
+        if (startup && !selected) {
+          const tab = createTab(startup);
+          migrated.tabs.push(tab);
+          selected = tab.id;
         }
-        if (initial) {
-          await openPath(initial, { pushHistory: true, restoreScroll: 0, target: "new" });
+        setTabs(migrated.tabs);
+        tabsRef.current = migrated.tabs;
+        closedTabsRef.current = migrated.closedTabs;
+        activationOrderRef.current = migrated.activationOrder;
+        setReady(true);
+
+        sessionReadyRef.current = true;
+        if (selected) {
+          void activateTab(selected, { restore: true });
         } else {
-          await updateTitle(null);
-          await refreshRecentExists(loaded.recentFiles);
+          updateNative(null, null);
+          void refreshRecentExists(loaded.recentFiles);
         }
       } catch {
         if (!cancelled) {
           setReady(true);
+          pushToast("error", t(language, "openFailed"));
         }
       }
     })();
     return () => {
       cancelled = true;
+      navigation.begin();
     };
     // Initial restore only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -447,6 +692,7 @@ export default function App() {
     document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
     document.documentElement.style.setProperty("--font-scale", String(settings.fontScale));
     document.documentElement.style.setProperty("--prose", `${READING_WIDTH_PX[settings.readingWidth]}px`);
+    document.documentElement.style.setProperty("--line-height", String(LINE_SPACING[settings.lineSpacing]));
     let link = document.getElementById("hljs-theme") as HTMLLinkElement | null;
     if (!link) {
       link = document.createElement("link");
@@ -459,13 +705,18 @@ export default function App() {
     void appWindow()
       ?.setTheme(settings.theme === "system" ? null : theme)
       .catch(() => undefined);
-  }, [theme, language, settings.theme, settings.fontScale, settings.readingWidth]);
+  }, [theme, language, settings.theme, settings.fontScale, settings.readingWidth, settings.lineSpacing]);
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = () => setThemeTick((value) => value + 1);
     media.addEventListener("change", onChange);
-    return () => media.removeEventListener("change", onChange);
+    const onResize = () => setNarrow(window.innerWidth < 980);
+    window.addEventListener("resize", onResize);
+    return () => {
+      media.removeEventListener("change", onChange);
+      window.removeEventListener("resize", onResize);
+    };
   }, []);
 
   const updateFindMarks = useCallback(() => {
@@ -473,7 +724,7 @@ export default function App() {
       setFindMarks([]);
       return;
     }
-    if (settingsRef.current.viewMode === "source") {
+    if (viewModeRef.current === "source") {
       setFindMarks(sourceRef.current?.collectFindMarks() ?? []);
       return;
     }
@@ -483,12 +734,18 @@ export default function App() {
 
   const runFind = useCallback(
     (direction: 1 | -1 | 0 = 0) => {
+      if (findQueryRef.current) {
+        userScrolledRef.current = true;
+        pendingViewRef.current = null;
+        outlineLockRef.current = false;
+      }
       const nextIndex = direction === 0 ? findIndexRef.current : findIndexRef.current + direction;
-      if (settingsRef.current.viewMode === "source") {
-        const result = sourceRef.current?.applyFind(findQueryRef.current, nextIndex, {
-          caseSensitive: settingsRef.current.findCaseSensitive,
-          wholeWord: settingsRef.current.findWholeWord,
-        }) ?? { total: 0, current: 0 };
+      if (viewModeRef.current === "source") {
+        const result =
+          sourceRef.current?.applyFind(findQueryRef.current, nextIndex, {
+            caseSensitive: settingsRef.current.findCaseSensitive,
+            wholeWord: settingsRef.current.findWholeWord,
+          }) ?? { total: 0, current: 0 };
         setFindIndex(result.total === 0 ? 0 : result.current - 1);
         setFindStats({ current: result.current, total: result.total });
         updateFindMarks();
@@ -522,7 +779,7 @@ export default function App() {
 
   const openFind = useCallback(() => {
     const selected =
-      settingsRef.current.viewMode === "source"
+      viewModeRef.current === "source"
         ? sourceRef.current?.getSelectedText() ?? ""
         : window.getSelection()?.toString() ?? "";
     if (selected.trim()) {
@@ -532,35 +789,37 @@ export default function App() {
     setFindOpen(true);
   }, []);
 
+  useLayoutEffect(() => {
+    if (!path || loadError || loadingTabRef.current || activeTabId !== activeTabIdRef.current) return;
+    displayedTabRef.current = activeTabId;
+    restorePendingView();
+  }, [path, activeTabId, loadError, previewEpoch, viewMode, restorePendingView]);
+
   useEffect(() => {
-    if (!ready || !path || settings.viewMode !== "preview" || !html) {
+    if (!ready || !path || viewMode !== "preview" || !html) {
       return;
     }
     const root = previewRef.current;
     if (!root) {
       return;
     }
-
     const generation = enhanceGenerationRef.current + 1;
     enhanceGenerationRef.current = generation;
-    const isCurrent = () => enhanceGenerationRef.current === generation;
-    const pending = pendingViewRef.current;
-
-    applyPendingView(root, pending);
-    enhanceCodeBlocks(root, language);
+    const isCurrent = () => enhanceGenerationRef.current === generation && root === previewRef.current;
+    restorePendingView();
+    enhanceCodeBlocks(root, language, settingsRef.current.codeWrap);
+    enhanceTables(root, language);
 
     let cancelled = false;
     (async () => {
       const imagesDone = loadPreviewImages(root, path, isCurrent);
       const mermaidDone = renderMermaidDiagrams(root, theme, language, isCurrent);
       const plantumlDone = renderPlantumlDiagrams(root, language, isCurrent);
-
       await mermaidDone;
       if (cancelled || !isCurrent()) {
         return;
       }
-      applyPendingView(root, pendingViewRef.current);
-
+      restorePendingView();
       await Promise.all([imagesDone, plantumlDone]);
       if (cancelled || !isCurrent()) {
         return;
@@ -572,55 +831,80 @@ export default function App() {
       if (cancelled || !isCurrent()) {
         return;
       }
-      enhanceCodeBlocks(root, language);
-      applyPendingView(root, pendingViewRef.current);
-      pendingViewRef.current = null;
-      if (findQueryRef.current && findOpenRef.current) {
+      enhanceCodeBlocks(root, language, settingsRef.current.codeWrap);
+      enhanceTables(root, language);
+      restorePendingView();
+      if (!userScrolledRef.current && findQueryRef.current && findOpenRef.current) {
         runFind(0);
       }
     })();
-
     return () => {
       cancelled = true;
+      enhanceGenerationRef.current++;
     };
-  }, [ready, previewEpoch, html, path, settings.viewMode, language, theme, runFind, pushToast]);
+  }, [ready, previewEpoch, html, path, viewMode, language, theme, runFind, pushToast, restorePendingView]);
 
   useEffect(() => {
-    if (!appWindow()) {
+    if (!path || loadError) return;
+    if (userScrolledRef.current && lastPositionRef.current) {
+      pendingViewRef.current = { position: lastPositionRef.current };
+      userScrolledRef.current = false;
+    }
+    const frame = requestAnimationFrame(() => {
+      restorePendingView();
+      rememberActivePosition();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [previewEpoch, path, loadError, viewMode, settings.fontScale, settings.readingWidth, settings.lineSpacing,
+      restorePendingView, rememberActivePosition]);
+
+  const reloadCurrent = useCallback(async (manual: boolean) => {
+    const id = activeTabIdRef.current;
+    if (!id) return;
+    if (!displayedTabRef.current) {
+      if (manual) await activateTab(id);
       return;
     }
-    const unlistenPromise = listen<string>("markdown-changed", async (event) => {
-      const current = pathRef.current;
-      if (!current) {
-        return;
-      }
-      try {
-        const changed = event.payload;
-        if (
-          !changed ||
-          samePath(changed, current) ||
-          isMarkdownName(changed)
-        ) {
-          const file = await readMarkdown(current);
-          setContent(file.content);
-          setEncoding(file.encoding.toUpperCase());
-          applyMarkdown(file.content, true);
-          await watchMarkdown(file.path, collectRelatedHrefs(file.content));
-          const stamp = formatClock(new Date());
-          setReloadLabel(tFill(language, "reloadedAt", { time: stamp }));
-          setReloadFresh(true);
-          window.setTimeout(() => setReloadFresh(false), 3000);
-          return;
-        }
-        applyMarkdown(contentRef.current, true);
-      } catch (err) {
-        pushToast("error", typeof err === "string" ? err : t(language, "openFailed"));
-      }
+    if (manual) navigation.begin();
+    const request = ++reloadingRef.current;
+    const epoch = documentEpochRef.current;
+    const current = () => epoch === documentEpochRef.current && request === reloadingRef.current &&
+      id === activeTabIdRef.current;
+    const filePath = pathRef.current;
+    if (!filePath) return;
+    try {
+      const file = await readMarkdown(filePath);
+      if (!current()) return;
+      const rendered = prepareDocument(file.content);
+      rememberActivePosition();
+      const tab = tabsRef.current.find((item) => item.id === id);
+      if (!tab) return;
+      showDocument(tab, file, rendered);
+      setReloadLabel(tFill(language, "reloadedAt", { time: formatClock(new Date()) }));
+      setReloadFresh(true);
+      window.setTimeout(() => setReloadFresh(false), 3000);
+    } catch (err) {
+      if (current()) pushToast("error", typeof err === "string" ? err : t(language, "openFailed"));
+    }
+  }, [activateTab, language, navigation, prepareDocument, pushToast, rememberActivePosition, showDocument]);
+
+  useEffect(() => {
+    if (!appWindow()) return;
+    const unlistenPromise = listen<string>("markdown-changed", ({ payload }) => {
+      const filePath = pathRef.current;
+      if (!filePath || !displayedTabRef.current) return;
+      if (payload && isMarkdownName(payload) && !samePath(payload, filePath)) return;
+      const epoch = documentEpochRef.current;
+      if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
+      reloadTimerRef.current = window.setTimeout(() => {
+        if (epoch === documentEpochRef.current) void reloadCurrent(false);
+      }, 150);
     });
     return () => {
+      if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
       void unlistenPromise.then((unlisten) => unlisten());
     };
-  }, [applyMarkdown, language, pushToast]);
+  }, [reloadCurrent]);
 
   useEffect(() => {
     if (!appWindow()) {
@@ -642,18 +926,22 @@ export default function App() {
           pushToast("info", t(language, files.length === 1 ? "unsupported" : "dropReject"));
           return;
         }
-        void openPath(files[0], { target: "current" });
+        void openDocument(files[0]);
       }
     });
     return () => {
       void unlistenPromise.then((unlisten) => unlisten());
     };
-  }, [language, openPath, pushToast]);
+  }, [language, openDocument, pushToast]);
 
   const jumpToHeading = useCallback((item: OutlineItem, flash = true) => {
-    if (settingsRef.current.viewMode === "source") {
+    userScrolledRef.current = true;
+    pendingViewRef.current = null;
+    outlineLockRef.current = true;
+    setActiveOutlineId(item.id);
+    if (viewModeRef.current === "source") {
       sourceRef.current?.scrollToLine(item.line);
-      setActiveOutlineId(item.id);
+      rememberActivePosition();
       return;
     }
     const node = previewRef.current?.querySelector(`#${cssEscape(item.id)}`) as HTMLElement | null;
@@ -661,63 +949,46 @@ export default function App() {
     if (flash) {
       flashHeading(node);
     }
-    setActiveOutlineId(item.id);
-  }, []);
+    rememberActivePosition();
+  }, [rememberActivePosition, setActiveOutlineId]);
 
-  const currentHeadingLine = () => {
-    const current = outlineRefState.current.find((item) => item.id === activeOutlineId);
-    return current?.line ?? 1;
+  const switchViewMode = (nextMode: ViewMode) => {
+    const id = activeTabIdRef.current;
+    if (!id || nextMode === viewModeRef.current || !displayedTabRef.current) return;
+    const position = capturePosition();
+    // Keep the origin mode for the first paint. Its offset is in that view's units.
+    const converted = { ...position, mode: nextMode, blockOffset: 0, blockKey: null };
+    replaceTabs(tabsRef.current.map((tab) => tab.id === id
+      ? saveHistoryPosition({ ...tab, viewMode: nextMode, position: converted })
+      : tab));
+    displayedTabRef.current = null;
+    pendingViewRef.current = { position };
+    userScrolledRef.current = false;
+    outlineLockRef.current = false;
+    scheduleSave();
   };
 
-  const switchViewMode = (viewMode: ViewMode) => {
-    if (viewMode === "source") {
-      pendingViewRef.current = { scrollTop: previewRef.current?.scrollTop ?? 0 };
-    }
-    void persist({ ...settingsRef.current, viewMode });
-    if (viewMode === "source") {
-      window.setTimeout(() => {
-        sourceRef.current?.scrollToLine(currentHeadingLine());
-        if (findOpenRef.current) {
-          runFind(0);
-        }
-      }, 40);
-    } else if (pendingViewRef.current?.scrollTop != null) {
-      const line = sourceRef.current?.getTopLine() ?? 1;
-      const heading = [...outlineRefState.current].reverse().find((item) => item.line <= line);
-      pendingViewRef.current = heading ? { hash: heading.id } : pendingViewRef.current;
-    }
-  };
-
-  const persistWindow = useCallback(async () => {
+  const persistWindow = useCallback(async (exiting = false) => {
     const win = appWindow();
-    if (!win) {
-      return;
+    if (!win || !sessionReadyRef.current) return false;
+    let state = settingsRef.current.window;
+    try {
+      const [maximized, factor] = await Promise.all([win.isMaximized(), win.scaleFactor()]);
+      if (maximized) {
+        state = { ...(state ?? { width: 1200, height: 800 }), maximized: true };
+      } else if (!(await win.isMinimized())) {
+        const [size, position] = await Promise.all([win.innerSize(), win.outerPosition()]);
+        state = {
+          width: size.width / factor, height: size.height / factor,
+          x: position.x / factor, y: position.y / factor, maximized: false,
+        };
+      }
+    } catch {
+      // Window bounds may be unavailable during shutdown. Still save the session.
     }
-    const maximized = await win.isMaximized();
-    const factor = await win.scaleFactor();
-    if (maximized) {
-      await persist({
-        ...settingsRef.current,
-        window: {
-          ...(settingsRef.current.window ?? { width: 1200, height: 800 }),
-          maximized: true,
-        },
-      });
-      return;
-    }
-    const size = await win.innerSize();
-    const position = await win.outerPosition();
-    await persist({
-      ...settingsRef.current,
-      window: {
-        width: size.width / factor,
-        height: size.height / factor,
-        x: position.x / factor,
-        y: position.y / factor,
-        maximized: false,
-      },
-    });
-  }, [persist]);
+    if (!exiting && closingRef.current) return false;
+    return persist({ ...snapshotSession(), window: state });
+  }, [persist, snapshotSession]);
 
   const pickFile = async () => {
     const selected = await open({
@@ -725,158 +996,118 @@ export default function App() {
       filters: [{ name: "Markdown", extensions: ["md", "markdown"] }],
     });
     if (typeof selected === "string") {
-      await openPath(selected, { target: "current" });
+      await openDocument(selected);
     }
   };
 
-  const refresh = async () => {
-    if (!path) {
-      return;
-    }
-    await openPath(path, {
-      pushHistory: false,
-      restoreScroll: previewRef.current?.scrollTop ?? 0,
-      target: "current",
-    });
-  };
+  const refresh = () => reloadCurrent(true);
 
   const goHistory = async (delta: number) => {
-    const nextIndex = historyIndex + delta;
-    if (nextIndex < 0 || nextIndex >= history.length) {
-      return;
-    }
-    const currentScroll = currentScrollTop();
-    setHistory((prev) =>
-      prev.map((entry, index) =>
-        index === historyIndex ? { ...entry, scrollTop: currentScroll } : entry,
-      ),
-    );
-    const target = history[nextIndex];
-    setHistoryIndex(nextIndex);
-    await openPath(target.path, {
-      hash: target.hash,
-      pushHistory: false,
-      restoreScroll: target.scrollTop,
-      target: "current",
-    });
+    const tab = tabsRef.current.find((item) => item.id === activeTabIdRef.current);
+    if (!tab) return;
+    const index = tab.historyIndex + delta;
+    const target = tab.history[index];
+    if (target) await openDocument(target.path, { historyIndex: index });
   };
 
-  const persistTabs = async (nextTabs: TabEntry[], lastFile?: string | null) => {
-    setTabs(nextTabs);
-    await persist({
-      ...settingsRef.current,
-      openTabs: nextTabs.map((tab) => tab.path),
-      lastFile: lastFile === undefined ? settingsRef.current.lastFile : lastFile,
-    });
+  const closeWhere = async (shouldClose: (tab: TabEntry, index: number) => boolean) => {
+    rememberActivePosition();
+    const closing = tabsRef.current.filter(shouldClose);
+    if (!closing.length) return;
+    const ids = new Set(closing.map((tab) => tab.id));
+    const remaining = tabsRef.current.filter((tab) => !ids.has(tab.id));
+    closedTabsRef.current = [...closing.reverse(), ...closedTabsRef.current].slice(0, 12);
+    replaceTabs(remaining);
+    const order = activationOrderRef.current.filter((id) => !ids.has(id));
+    activationOrderRef.current = order;
+    if (!remaining.some((tab) => tab.id === activeTabIdRef.current)) {
+      const fallback = order[order.length - 1] ?? remaining[remaining.length - 1]?.id;
+      if (fallback) {
+        await activateTab(fallback);
+        return;
+      }
+      navigation.begin();
+      loadingTabRef.current = null;
+      selectTab(null);
+      clearDocument(null);
+    }
+    await persistSession();
   };
 
-  const closeTab = async (tabPath: string) => {
-    closedTabsRef.current = [tabPath, ...closedTabsRef.current.filter((item) => item !== tabPath)].slice(0, 12);
-    const nextTabs = tabsRef.current.filter((tab) => !samePath(tab.path, tabPath));
-    await persistTabs(nextTabs, path === tabPath ? nextTabs[nextTabs.length - 1]?.path ?? null : undefined);
-    if (!path || !samePath(path, tabPath)) {
-      return;
-    }
-    const fallback = nextTabs[nextTabs.length - 1];
-    if (fallback) {
-      await openPath(fallback.path, { pushHistory: true, target: "current" });
-      return;
-    }
-    setPath(null);
-    setContent("");
-    setHtml("");
-    setOutline([]);
-    setEncoding("UTF-8");
-    await updateTitle(null);
-    await unwatchMarkdown();
-    await refreshRecentExists(settingsRef.current.recentFiles);
-  };
-
-  const closeOtherTabs = async (tabPath: string) => {
-    const keep = tabsRef.current.filter((tab) => samePath(tab.path, tabPath));
-    await persistTabs(keep, tabPath);
-    if (!path || !samePath(path, tabPath)) {
-      await openPath(tabPath, { target: "current" });
-    }
-  };
-
-  const closeTabsToRight = async (tabPath: string) => {
-    const index = tabsRef.current.findIndex((tab) => samePath(tab.path, tabPath));
-    const nextTabs = tabsRef.current.slice(0, index + 1);
-    await persistTabs(nextTabs);
-    if (path && !nextTabs.some((tab) => samePath(tab.path, path))) {
-      await openPath(tabPath, { target: "current" });
-    }
+  const closeTab = (id: string) => closeWhere((tab) => tab.id === id);
+  const closeOtherTabs = (id: string) => closeWhere((tab) => tab.id !== id);
+  const closeTabsToRight = (id: string) => {
+    const index = tabsRef.current.findIndex((tab) => tab.id === id);
+    if (index >= 0) return closeWhere((_, i) => i > index);
   };
 
   const cycleTab = async (delta: number) => {
-    if (tabsRef.current.length === 0 || !pathRef.current) {
+    if (tabsRef.current.length === 0 || !activeTabIdRef.current) {
       return;
     }
-    const index = tabsRef.current.findIndex((tab) => samePath(tab.path, pathRef.current ?? ""));
+    const index = tabsRef.current.findIndex((tab) => tab.id === activeTabIdRef.current);
     const next = tabsRef.current[(index + delta + tabsRef.current.length) % tabsRef.current.length];
     if (next) {
-      await openPath(next.path, { target: "current" });
+      await activateTab(next.id);
     }
   };
 
   const reopenClosedTab = async () => {
-    const next = closedTabsRef.current.shift();
-    if (next) {
-      await openPath(next, { target: "new" });
+    const next = closedTabsRef.current[0];
+    if (!next) {
+      return;
     }
+    closedTabsRef.current = closedTabsRef.current.slice(1);
+    replaceTabs([...tabsRef.current, next]);
+    await activateTab(next.id);
   };
 
   const changeFontScale = (value: number) => {
-    const heading = outlineRefState.current.find((item) => item.id === activeOutlineId);
-    void persist({ ...settingsRef.current, fontScale: clampFontScale(value) });
-    window.requestAnimationFrame(() => {
-      if (heading) {
-        jumpToHeading(heading, false);
-      }
-    });
-  };
-
-  const pushAnchorHistory = (hash: string) => {
-    const current = pathRef.current;
-    if (!current) {
-      return;
-    }
-    const currentScroll = currentScrollTop();
-    setHistory((prev) => {
-      const trimmed = prev.slice(0, historyIndexRef.current + 1);
-      if (trimmed.length > 0) {
-        trimmed[trimmed.length - 1] = { ...trimmed[trimmed.length - 1], scrollTop: currentScroll };
-      }
-      const nextHistory = [...trimmed, { path: current, hash, scrollTop: 0 }];
-      setHistoryIndex(nextHistory.length - 1);
-      return nextHistory;
-    });
+    const position = capturePosition();
+    pendingViewRef.current = { position };
+    userScrolledRef.current = false;
+    void persist({ ...snapshotSession(), fontScale: clampFontScale(value) });
+    window.requestAnimationFrame(() => restorePendingView());
   };
 
   const openHref = async (href: string, target: "current" | "new") => {
     if (!path) {
       return;
     }
-    if (href.startsWith("#")) {
-      const id = decodeURIComponent(href.slice(1));
-      pushAnchorHistory(id);
-      const heading = outlineRefState.current.find((item) => item.id === id);
-      if (heading) {
-        jumpToHeading(heading);
-      } else {
-        const node = previewRef.current?.querySelector(`#${cssEscape(id)}`) as HTMLElement | null;
-        node?.scrollIntoView({ block: "start" });
-        flashHeading(node);
-      }
-      return;
-    }
+    const current = navigation.begin();
     try {
+      if (href.startsWith("#")) {
+        const hash = decodeURIComponent(href.slice(1));
+        if (target === "new") {
+          await openDocument(path, { target, hash });
+          return;
+        }
+        const root = previewRef.current;
+        const node = hash ? root?.querySelector<HTMLElement>("#" + CSS.escape(hash)) : root;
+        if (!node || !root) return;
+        rememberActivePosition();
+        const tab = tabsRef.current.find((item) => item.id === activeTabIdRef.current);
+        if (!tab) return;
+        userScrolledRef.current = true;
+        pendingViewRef.current = null;
+        outlineLockRef.current = false;
+        if (hash) {
+          node.scrollIntoView({ block: "start" });
+          flashHeading(node);
+        } else {
+          root.scrollTop = 0;
+        }
+        const next = pushHistory(tab, { path: tab.path, hash, position: capturePosition() });
+        replaceTabs(tabsRef.current.map((item) => item.id === tab.id ? next : item));
+        rememberActivePosition();
+        return;
+      }
       if (/^(https?:|mailto:)/i.test(href)) {
         await openExternal(href);
         return;
       }
       const resolved = await resolveLink(path, href);
+      if (!current()) return;
       if (!resolved.exists) {
         pushToast("error", t(language, "missingFile"), [
           {
@@ -889,25 +1120,26 @@ export default function App() {
         return;
       }
       if (resolved.isMarkdown) {
-        await openPath(resolved.path, {
-          hash: resolved.hash ? decodeURIComponent(resolved.hash) : resolved.hash,
+        await openDocument(resolved.path, {
+          hash: resolved.hash,
           target,
         });
         return;
       }
       await openExternal(resolved.path);
     } catch (err) {
-      pushToast("error", typeof err === "string" ? err : t(language, "openFailed"));
+      if (current()) pushToast("error", typeof err === "string" ? err : t(language, "openFailed"));
     }
   };
 
   const onPreviewClick = async (event: React.MouseEvent<HTMLDivElement>) => {
-    const copyButton = (event.target as HTMLElement).closest("[data-copy]") as HTMLButtonElement | null;
+    const target = event.target as HTMLElement;
+    const copyButton = target.closest("[data-copy]") as HTMLButtonElement | null;
     if (copyButton) {
       event.preventDefault();
-      const pre = copyButton.closest(".code-block")?.querySelector("pre");
+      const block = copyButton.closest(".code-block");
       try {
-        await navigator.clipboard.writeText(pre?.textContent ?? "");
+        await navigator.clipboard.writeText(block ? rawCode(block) : "");
         copyButton.textContent = t(language, "copiedShort");
         window.setTimeout(() => {
           copyButton.textContent = t(language, "copy");
@@ -917,7 +1149,74 @@ export default function App() {
       }
       return;
     }
-    const anchor = (event.target as HTMLElement).closest("a");
+    const wrapButton = target.closest("[data-wrap]");
+    if (wrapButton) {
+      event.preventDefault();
+      const next = !settingsRef.current.codeWrap;
+      void persist({ ...snapshotSession(), codeWrap: next });
+      if (previewRef.current) {
+        setCodeWrap(previewRef.current, next);
+      }
+      return;
+    }
+    const foldButton = target.closest("[data-fold]") as HTMLButtonElement | null;
+    if (foldButton) {
+      event.preventDefault();
+      const block = foldButton.closest(".code-block");
+      if (block) {
+        setCodeFold(block, !block.classList.contains("is-folded"));
+      }
+      return;
+    }
+    const retryDiagram = target.closest("[data-retry-diagram]");
+    if (retryDiagram && path) {
+      event.preventDefault();
+      const node = retryDiagram.closest(".diagram") as HTMLElement | null;
+      if (node && previewRef.current) {
+        node.classList.remove("diagram-ready", "diagram-failed");
+        node.classList.add("diagram-placeholder");
+        const pending = document.createElement("div");
+        pending.className = "diagram-pending";
+        const source = node.querySelector(".diagram-source");
+        if (!source) return;
+        node.replaceChildren(pending, source);
+        const root = previewRef.current;
+        const generation = enhanceGenerationRef.current;
+        const isCurrent = () => generation === enhanceGenerationRef.current && node.isConnected && root.contains(node);
+        void (async () => {
+          if (!previewRef.current || !path) {
+            return;
+          }
+          if (node.dataset.diagramType === "plantuml") {
+            await renderPlantumlDiagrams(root, language, isCurrent, node);
+          } else {
+            await renderMermaidDiagrams(root, theme, language, isCurrent, node);
+          }
+          if (!isCurrent()) return;
+          await enhanceFigures(root, path, language, isCurrent, setLightbox, {
+            fit: settingsRef.current.figureFit,
+            notify: (kind, message) => pushToast(kind, message),
+          });
+        })();
+      }
+      return;
+    }
+    const tableButton = target.closest("[data-copy-table]") as HTMLButtonElement | null;
+    if (tableButton) {
+      event.preventDefault();
+      const table = tableButton.closest(".table-wrap")?.querySelector("table");
+      try {
+        await navigator.clipboard.writeText(table ? tableText(table) : "");
+        tableButton.textContent = t(language, "copiedShort");
+        window.setTimeout(() => {
+          tableButton.textContent = t(language, "copyTable");
+        }, 1500);
+      } catch {
+        pushToast("error", t(language, "copyFailed"));
+      }
+      return;
+    }
+    const anchor = target.closest("a");
     if (!anchor || !path) {
       return;
     }
@@ -944,6 +1243,12 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (lightbox || !ready) return;
+      if (event.altKey && !event.ctrlKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+        event.preventDefault();
+        void goHistory(event.key === "ArrowLeft" ? -1 : 1);
+        return;
+      }
       const key = event.key.toLowerCase();
       if (event.key === "Escape") {
         closeFind();
@@ -986,11 +1291,11 @@ export default function App() {
         changeFontScale(1);
       } else if (event.ctrlKey && key === "\\") {
         event.preventDefault();
-        switchViewMode(settingsRef.current.viewMode === "preview" ? "source" : "preview");
+        switchViewMode(viewModeRef.current === "preview" ? "source" : "preview");
       } else if (event.ctrlKey && key === "w") {
         event.preventDefault();
-        if (pathRef.current) {
-          void closeTab(pathRef.current);
+        if (activeTabIdRef.current) {
+          void closeTab(activeTabIdRef.current);
         }
       } else if (event.ctrlKey && event.key === "Tab") {
         event.preventDefault();
@@ -998,12 +1303,6 @@ export default function App() {
       } else if (event.ctrlKey && event.shiftKey && key === "t") {
         event.preventDefault();
         void reopenClosedTab();
-      } else if (event.altKey && event.key === "ArrowLeft") {
-        event.preventDefault();
-        void goHistory(-1);
-      } else if (event.altKey && event.key === "ArrowRight") {
-        event.preventDefault();
-        void goHistory(1);
       } else if (event.key === "F5") {
         event.preventDefault();
         void refresh();
@@ -1013,12 +1312,11 @@ export default function App() {
       }
     };
     const onWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey) {
+      if (lightbox || !event.ctrlKey || !ready) {
         return;
       }
       event.preventDefault();
-      const delta = event.deltaY > 0 ? -0.1 : 0.1;
-      changeFontScale(settingsRef.current.fontScale + delta);
+      changeFontScale(settingsRef.current.fontScale + (event.deltaY > 0 ? -0.1 : 0.1));
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("wheel", onWheel, { passive: false });
@@ -1032,21 +1330,48 @@ export default function App() {
     const win = appWindow();
     if (!win) {
       return () => {
-        void unwatchMarkdown();
+        nativeQueue.current = nativeQueue.current.then(unwatchMarkdown);
       };
     }
-    const unlistenResize = win.onResized(() => {
-      void persistWindow();
-    });
-    const unlistenMove = win.onMoved(() => {
-      void persistWindow();
+    const scheduleWindow = () => {
+      if (!sessionReadyRef.current || closingRef.current) return;
+      if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
+      resizeTimerRef.current = window.setTimeout(() => void persistWindow(), 300);
+    };
+    const unlistenResize = win.onResized(scheduleWindow);
+    const unlistenMove = win.onMoved(scheduleWindow);
+    const closeWindow = async () => {
+      if (closingRef.current) return;
+      closingRef.current = true;
+      await initialRestore.current;
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
+      rememberActivePosition();
+      if (await persistWindow(true)) {
+        await win.destroy();
+        return;
+      }
+      closingRef.current = false;
+      const locale = resolveLanguage(settingsRef.current.language);
+      setToasts((prev) => prev.filter((toast) => toast.key !== "save-failed"));
+      pushToast("error", t(locale, "saveFailed"), [
+        { label: t(locale, "retrySave"), onClick: () => void closeWindow() },
+        { label: t(locale, "exitWithoutSaving"), onClick: () => void win.destroy() },
+      ], "exit-failed");
+    };
+    const unlistenClose = win.onCloseRequested((event) => {
+      event.preventDefault();
+      void closeWindow();
     });
     return () => {
+      if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       void unlistenResize.then((unlisten) => unlisten());
       void unlistenMove.then((unlisten) => unlisten());
-      void unwatchMarkdown();
+      void unlistenClose.then((unlisten) => unlisten());
+      nativeQueue.current = nativeQueue.current.then(unwatchMarkdown);
     };
-  }, [persistWindow]);
+  }, [persistWindow, pushToast, rememberActivePosition]);
 
   useEffect(() => {
     if (!findOpen) {
@@ -1060,17 +1385,23 @@ export default function App() {
       return;
     }
     runFind(0);
-  }, [findOpen, findQuery, previewEpoch, settings.viewMode, settings.findCaseSensitive, settings.findWholeWord, runFind]);
+  }, [findOpen, findQuery, previewEpoch, viewMode, settings.findCaseSensitive, settings.findWholeWord, runFind]);
+
+  const rememberActivePositionRef = useRef(rememberActivePosition);
+  rememberActivePositionRef.current = rememberActivePosition;
 
   const updateProgressAndSpy = useCallback(() => {
-    if (settingsRef.current.viewMode === "source") {
+    if (viewModeRef.current === "source") {
       setProgress(sourceRef.current?.getScrollProgress() ?? 0);
-      const line = sourceRef.current?.getTopLine() ?? 1;
-      const heading = [...outlineRefState.current].reverse().find((item) => item.line <= line);
-      if (heading) {
-        setActiveOutlineId(heading.id);
+      if (!outlineLockRef.current) {
+        const line = sourceRef.current?.getTopLine() ?? 1;
+        const heading = headingForLine(outlineRefState.current, line);
+        if (heading) {
+          setActiveOutlineId(heading.id);
+        }
       }
       updateFindMarks();
+      rememberActivePositionRef.current();
       return;
     }
     const root = previewRef.current;
@@ -1079,33 +1410,66 @@ export default function App() {
     }
     const max = root.scrollHeight - root.clientHeight;
     setProgress(max <= 0 ? 0 : root.scrollTop / max);
-    const headings = outlineRefState.current
-      .map((item) => {
-        const node = root.querySelector(`#${cssEscape(item.id)}`) as HTMLElement | null;
-        return node ? { id: item.id, top: node.getBoundingClientRect().top } : null;
-      })
-      .filter((item): item is { id: string; top: number } => item !== null);
-    const visible = headings.filter((item) => item.top <= 120);
-    const current = visible[visible.length - 1] ?? headings[0];
-    if (current) {
-      setActiveOutlineId(current.id);
+    if (!outlineLockRef.current) {
+      const headings = outlineRefState.current
+        .map((item) => {
+          const node = root.querySelector(`#${cssEscape(item.id)}`) as HTMLElement | null;
+          return node ? { id: item.id, top: node.getBoundingClientRect().top } : null;
+        })
+        .filter((item): item is { id: string; top: number } => item !== null);
+      const atBottom = max > 0 && root.scrollTop + root.clientHeight >= root.scrollHeight - 4;
+      const visible = headings.filter((item) => item.top <= 120);
+      const current = atBottom ? headings[headings.length - 1] : visible[visible.length - 1] ?? headings[0];
+      if (current) {
+        setActiveOutlineId(current.id);
+      }
     }
     updateFindMarks();
-  }, [updateFindMarks]);
+    rememberActivePositionRef.current();
+  }, [setActiveOutlineId, updateFindMarks]);
 
   useEffect(() => {
-    if (settings.viewMode !== "preview") {
-      updateProgressAndSpy();
-      return;
-    }
-    const root = previewRef.current;
-    if (!root) {
-      return;
-    }
+    const markUserScroll = (event: Event) => {
+      if (event instanceof WheelEvent && event.ctrlKey) return;
+      userScrolledRef.current = true;
+      pendingViewRef.current = null;
+      outlineLockRef.current = false;
+    };
+    const markKey = (event: KeyboardEvent) => {
+      if (!event.altKey && !event.ctrlKey && !isTypingTarget(event.target) &&
+        ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
+        markUserScroll(event);
+      }
+    };
+    const root = viewMode === "preview" ? previewRef.current : document.querySelector<HTMLElement>(".source-view");
+    if (!root) return;
+    root.addEventListener("wheel", markUserScroll, { passive: true });
+    root.addEventListener("pointerdown", markUserScroll);
+    window.addEventListener("keydown", markKey);
+    let width = root.clientWidth;
+    let height = root.clientHeight;
+    const observer = new ResizeObserver(() => {
+      if (width === root.clientWidth && height === root.clientHeight) return;
+      width = root.clientWidth;
+      height = root.clientHeight;
+      if (userScrolledRef.current && lastPositionRef.current) {
+        pendingViewRef.current = { position: lastPositionRef.current };
+        userScrolledRef.current = false;
+      }
+      restorePendingView();
+    });
+    observer.observe(root);
+
     updateProgressAndSpy();
     root.addEventListener("scroll", updateProgressAndSpy, { passive: true });
-    return () => root.removeEventListener("scroll", updateProgressAndSpy);
-  }, [outline, previewEpoch, settings.viewMode, html, updateProgressAndSpy]);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("keydown", markKey);
+      root.removeEventListener("scroll", updateProgressAndSpy);
+      root.removeEventListener("wheel", markUserScroll);
+      root.removeEventListener("pointerdown", markUserScroll);
+    };
+  }, [outline, previewEpoch, viewMode, html, updateProgressAndSpy, restorePendingView]);
 
   useEffect(() => {
     if (!activeOutlineId) {
@@ -1114,7 +1478,11 @@ export default function App() {
     outlineRef.current
       ?.querySelector(`[data-outline-id="${cssEscape(activeOutlineId)}"]`)
       ?.scrollIntoView({ block: "nearest" });
-  }, [activeOutlineId]);
+  }, [activeOutlineId, narrow, narrowSidebarOpen, settings.sidebarMode, settings.outlineCollapsed, collapsedIds]);
+
+  useEffect(() => {
+    document.querySelector(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeTabId, narrow]);
 
   useEffect(() => {
     const closeMenu = () => {
@@ -1133,32 +1501,29 @@ export default function App() {
 
   const docTitle = outline.find((item) => item.level === 1) ?? null;
   const outlineSource = docTitle ? outline.filter((item) => item.id !== docTitle.id) : outline;
-
   const visibleOutline = useMemo(() => {
-    const hidden = new Set<string>();
     let skipLevel: number | null = null;
     return outlineSource.filter((item) => {
       if (skipLevel !== null && item.level > skipLevel) {
-        hidden.add(item.id);
         return false;
       }
       skipLevel = collapsedIds.has(item.id) ? item.level : null;
-      return !hidden.has(item.id);
+      return true;
     });
   }, [collapsedIds, outlineSource]);
 
   const filteredSiblings = useMemo(() => {
     const needle = fileFilter.trim().toLowerCase();
-    return siblings.filter(
-      (item) =>
-        (path && samePath(item.path, path)) || !needle || item.name.toLowerCase().includes(needle),
-    );
-  }, [fileFilter, path, siblings]);
+    if (!needle) {
+      return siblings;
+    }
+    return siblings.filter((item) => item.name.toLowerCase().includes(needle));
+  }, [fileFilter, siblings]);
 
-  const statsLabel = useMemo(
-    () => formatReadingStats(language, readingStats(content)),
-    [content, language],
-  );
+  const statsLabel = useMemo(() => formatReadingStats(language, readingStats(content)), [content, language]);
+  const currentHeading = outline.find((item) => item.id === activeOutlineId)?.text ?? activeTab?.heading ?? null;
+  const historyIndex = activeTab?.historyIndex ?? -1;
+  const historyLength = activeTab?.history.length ?? 0;
 
   const paletteItems: PaletteItem[] = useMemo(() => {
     if (palette === "headings") {
@@ -1189,6 +1554,138 @@ export default function App() {
           mode: t(language, settings.theme === "dark" ? "themeDark" : "themeLight"),
         });
 
+  const showFiles = narrow
+    ? narrowSidebarOpen && settings.sidebarMode === "files"
+    : !settings.filesCollapsed;
+  const showOutline = narrow
+    ? narrowSidebarOpen && settings.sidebarMode === "outline"
+    : !settings.outlineCollapsed;
+
+  const leftPaneWidth = narrow && showOutline ? "outlineWidth" : "filesWidth";
+  const outlineList = (
+    <>
+      {docTitle && (
+        <button
+          className="outline-doc-title"
+          data-outline-id={docTitle.id}
+          aria-current={activeOutlineId === docTitle.id ? "location" : undefined}
+          title={docTitle.text}
+          onClick={() => {
+            userScrolledRef.current = true;
+            pendingViewRef.current = null;
+            outlineLockRef.current = true;
+            setActiveOutlineId(docTitle.id);
+            if (viewMode === "source") {
+              sourceRef.current?.scrollToLine(1);
+            } else if (previewRef.current) {
+              previewRef.current.scrollTop = 0;
+            }
+            rememberActivePosition();
+          }}
+        >
+          {docTitle.text}
+        </button>
+      )}
+      {outline.length === 0 && <p className="sidebar-empty">{t(language, "noHeadings")}</p>}
+      {visibleOutline.map((item) => {
+        const itemIndex = outline.findIndex((entry) => entry.id === item.id);
+        const hasChildren = (outline[itemIndex + 1]?.level ?? 0) > item.level;
+        return (
+          <div key={item.id} className={`outline-row level-${item.level}`}>
+            {hasChildren ? (
+              <button
+                aria-expanded={!collapsedIds.has(item.id)}
+                aria-label={item.text}
+                className={`outline-fold ${collapsedIds.has(item.id) ? "collapsed" : ""}`}
+                onClick={() =>
+                  setCollapsedIds((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(item.id)) {
+                      next.delete(item.id);
+                    } else {
+                      next.add(item.id);
+                    }
+                    return next;
+                  })
+                }
+              >
+                {collapsedIds.has(item.id) ? "▸" : "▾"}
+              </button>
+            ) : (
+              <span className="outline-fold-spacer" />
+            )}
+            <button
+              data-outline-id={item.id}
+              aria-current={activeOutlineId === item.id ? "location" : undefined}
+              className={`outline-item level-${item.level} ${activeOutlineId === item.id ? "active" : ""}`}
+              title={item.text}
+              onClick={() => jumpToHeading(item)}
+            >
+              <span>{item.text}</span>
+            </button>
+          </div>
+        );
+      })}
+    </>
+  );
+
+  const filesList = (
+    <>
+      <label className="file-search">
+        <Icon name="search" />
+        <input
+          type="search"
+          aria-label={t(language, "filterFiles")}
+          className="file-filter"
+          value={fileFilter}
+          placeholder={t(language, "filterFiles")}
+          onChange={(event) => setFileFilter(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              setFileFilter("");
+            }
+          }}
+        />
+      </label>
+      {filteredSiblings.length === 0 ? (
+        <div className="sidebar-empty" role="status">
+          {siblings.length === 0 ? t(language, "noFiles") : t(language, "noMatchFilesLong")}
+          {fileFilter.trim() && (
+            <button onClick={() => setFileFilter("")}>{t(language, "clearFilter")}</button>
+          )}
+        </div>
+      ) : (
+        filteredSiblings.map((item) => (
+          <button
+            key={item.path}
+            className={`outline-item file-item ${path && samePath(item.path, path) ? "active" : ""}`}
+            title={item.path}
+            onClick={(event) =>
+              void openDocument(item.path, {
+                target: event.ctrlKey || event.metaKey ? "new" : "current",
+              })
+            }
+            onAuxClick={(event) => {
+              if (event.button === 1) {
+                event.preventDefault();
+                void openDocument(item.path, { target: "new" });
+              }
+            }}
+          >
+            <Icon name="file" />
+            <span>{highlightName(item.name, fileFilter.trim())}</span>
+          </button>
+        ))
+      )}
+      {path && fileFilter.trim() && !filteredSiblings.some((item) => samePath(item.path, path)) && (
+        <div className="reading-now">
+          <span>{t(language, "readingNow")}</span>
+          <strong title={path}>{fileName(path)}</strong>
+        </div>
+      )}
+    </>
+  );
+
   if (!ready) {
     return <div className="app-shell" />;
   }
@@ -1197,15 +1694,22 @@ export default function App() {
     <div className={`app-shell ${dragging ? "dragging" : ""}`}>
       <header className="toolbar">
         <div className="toolbar-left">
+          <Icon name="brand" />
           <button
             className="icon-btn"
-            title={t(language, "outline")}
-            aria-pressed={!settings.outlineCollapsed}
-            onClick={() =>
-              void persist({ ...settings, outlineCollapsed: !settings.outlineCollapsed })
-            }
+            title={t(language, "filesPane")}
+            aria-label={t(language, "filesPane")}
+            aria-pressed={showFiles}
+            onClick={() => {
+              if (narrow) {
+                setNarrowSidebarOpen((value) => (settings.sidebarMode === "files" ? !value : true));
+                void persist({ ...snapshotSession(), sidebarMode: "files" });
+              } else {
+                void persist({ ...snapshotSession(), filesCollapsed: !settings.filesCollapsed });
+              }
+            }}
           >
-            <Icon name="outline" />
+            <Icon name="files" />
           </button>
           <button className="icon-btn" title={shortcutHint(language, "open")} onClick={() => void pickFile()}>
             <Icon name="open" />
@@ -1222,95 +1726,89 @@ export default function App() {
             className="icon-btn"
             title={shortcutHint(language, "forward")}
             onClick={() => void goHistory(1)}
-            disabled={historyIndex < 0 || historyIndex >= history.length - 1}
+            disabled={historyIndex < 0 || historyIndex >= historyLength - 1}
           >
             <Icon name="forward" />
           </button>
         </div>
         <div
           className="tab-strip"
-          ref={tabStripRef}
           onWheel={(event) => {
-            if (event.deltaY !== 0) {
+            if (!event.ctrlKey && !event.metaKey && !event.deltaX) {
               event.currentTarget.scrollLeft += event.deltaY;
             }
           }}
         >
           {tabs.length === 0 && <div className="tab-placeholder">{t(language, "appName")}</div>}
-          {tabs.map((tab) => (
-            <button
-              key={tab.path}
-              className={`tab ${path && samePath(tab.path, path) ? "active" : ""}`}
-              title={tab.path}
-              onClick={() => void openPath(tab.path, { target: "current" })}
-              onMouseDown={(event) => {
-                if (event.button === 1) {
-                  event.preventDefault();
-                  void closeTab(tab.path);
-                }
-              }}
-              onContextMenu={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                setContextMenu({
-                  x: event.clientX,
-                  y: event.clientY,
-                  items: [
-                    { id: "close", label: t(language, "close"), onClick: () => void closeTab(tab.path) },
-                    {
-                      id: "closeOthers",
-                      label: t(language, "closeOthers"),
-                      onClick: () => void closeOtherTabs(tab.path),
-                    },
-                    {
-                      id: "closeRight",
-                      label: t(language, "closeRight"),
-                      onClick: () => void closeTabsToRight(tab.path),
-                    },
-                    {
-                      id: "copyPath",
-                      label: t(language, "copyPath"),
-                      onClick: () => {
-                        void navigator.clipboard.writeText(tab.path);
-                        pushToast("success", t(language, "copiedPath"));
-                      },
-                    },
-                    {
-                      id: "reveal",
-                      label: t(language, "revealInFolder"),
-                      onClick: () => {
-                        void revealItemInDir(tab.path);
-                      },
-                    },
-                  ],
-                });
-              }}
-            >
-              <span>{tab.title}</span>
-              <span
-                className="tab-close"
-                title={t(language, "closeTab")}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void closeTab(tab.path);
-                }}
-              >
-                ×
-              </span>
-            </button>
-          ))}
+          {tabs.map((tab) => {
+            const heading = tab.id === activeTabId ? currentHeading : tab.heading;
+            return (
+              <div key={tab.id} className={`tab ${tab.id === activeTabId ? "active" : ""}`}>
+                <button
+                  aria-pressed={tab.id === activeTabId}
+                  className="tab-select"
+                  title={heading ? `${tab.path} · ${heading}` : tab.path}
+                  onClick={() => void activateTab(tab.id)}
+                  onMouseDown={(event) => {
+                    if (event.button === 1) {
+                      event.preventDefault();
+                      void closeTab(tab.id);
+                    }
+                  }}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setContextMenu({
+                      x: event.clientX,
+                      y: event.clientY,
+                      items: [
+                        { id: "close", label: t(language, "close"), onClick: () => void closeTab(tab.id) },
+                        { id: "closeOthers", label: t(language, "closeOthers"), onClick: () => void closeOtherTabs(tab.id) },
+                        { id: "closeRight", label: t(language, "closeRight"), onClick: () => void closeTabsToRight(tab.id) },
+                        {
+                          id: "copyPath",
+                          label: t(language, "copyPath"),
+                          onClick: () => {
+                            void navigator.clipboard.writeText(tab.path);
+                            pushToast("success", t(language, "copiedPath"));
+                          },
+                        },
+                        {
+                          id: "reveal",
+                          label: t(language, "revealInFolder"),
+                          onClick: () => {
+                            void revealItemInDir(tab.path);
+                          },
+                        },
+                      ],
+                    });
+                  }}
+                >
+                  <Icon name="file" />
+                  <span className="tab-label">
+                    <span>{tab.title}</span>
+                    {heading ? <small>{heading}</small> : null}
+                  </span>
+                </button>
+                <button
+                  className="tab-close"
+                  aria-label={`${t(language, "closeTab")} · ${tab.title}`}
+                  title={t(language, "closeTab")}
+                  onClick={() => void closeTab(tab.id)}
+                >
+                  ×
+                </button>
+              </div>
+            );
+          })}
         </div>
         <div className="toolbar-right">
           <div className="view-switch">
-            <button
-              className={settings.viewMode === "preview" ? "active" : ""}
-              disabled={!path}
-              onClick={() => switchViewMode("preview")}
-            >
+            <button className={viewMode === "preview" ? "active" : ""} disabled={!path} onClick={() => switchViewMode("preview")}>
               {t(language, "preview")}
             </button>
             <button
-              className={settings.viewMode === "source" ? "active" : ""}
+              className={viewMode === "source" ? "active" : ""}
               disabled={!path}
               title={shortcutHint(language, "toggleView", "source")}
               onClick={() => switchViewMode("source")}
@@ -1318,28 +1816,94 @@ export default function App() {
               {t(language, "source")}
             </button>
           </div>
-          <button
-            className="icon-btn"
-            title={shortcutHint(language, "find")}
-            onClick={openFind}
-            disabled={!path}
-          >
+          <button className="icon-btn" title={shortcutHint(language, "find")} onClick={openFind} disabled={!path}>
             <Icon name="search" />
           </button>
+          <div className="menu-wrap" onClick={(event) => event.stopPropagation()}>
+            <button
+              className="icon-btn type-btn"
+              aria-expanded={menu === "type"}
+              title={t(language, "readingStyle")}
+              onClick={() => setMenu(menu === "type" ? null : "type")}
+            >
+              Aa
+            </button>
+            {menu === "type" && (
+              <div className="menu-panel settings-panel">
+                <label>
+                  {t(language, "fontSize")}
+                  <div className="font-row">
+                    <button type="button" onClick={() => changeFontScale(settings.fontScale - 0.1)}>
+                      A-
+                    </button>
+                    <button type="button" onClick={() => changeFontScale(1)}>
+                      {Math.round(settings.fontScale * 100)}%
+                    </button>
+                    <button type="button" onClick={() => changeFontScale(settings.fontScale + 0.1)}>
+                      A+
+                    </button>
+                  </div>
+                </label>
+                <label>
+                  {t(language, "lineSpacing")}
+                  <div className="width-row">
+                    {(["compact", "standard", "relaxed"] as LineSpacing[]).map((spacing) => (
+                      <button
+                        key={spacing}
+                        type="button"
+                        aria-pressed={settings.lineSpacing === spacing}
+                        className={settings.lineSpacing === spacing ? "active" : ""}
+                        onClick={() => void persist({ ...snapshotSession(), lineSpacing: spacing })}
+                      >
+                        {t(
+                          language,
+                          spacing === "compact" ? "spacingCompact" : spacing === "relaxed" ? "spacingRelaxed" : "spacingStandard",
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </label>
+                <label>
+                  {t(language, "readingWidth")}
+                  <div className="width-row">
+                    {(["narrow", "standard", "wide"] as ReadingWidth[]).map((width) => (
+                      <button
+                        key={width}
+                        type="button"
+                        aria-pressed={settings.readingWidth === width}
+                        className={settings.readingWidth === width ? "active" : ""}
+                        onClick={() => void persist({ ...snapshotSession(), readingWidth: width })}
+                      >
+                        {t(language, width === "narrow" ? "widthNarrow" : width === "wide" ? "widthWide" : "widthStandard")}
+                      </button>
+                    ))}
+                  </div>
+                </label>
+              </div>
+            )}
+          </div>
           <button
             className="icon-btn"
             title={themeTooltip}
-            onClick={() => void persist({ ...settings, theme: nextTheme(settings.theme) })}
+            onClick={() => void persist({ ...snapshotSession(), theme: nextTheme(settings.theme) })}
           >
-            <Icon
-              name={
-                settings.theme === "light"
-                  ? "theme-light"
-                  : settings.theme === "dark"
-                    ? "theme-dark"
-                    : "theme-system"
+            <Icon name={settings.theme === "light" ? "theme-light" : settings.theme === "dark" ? "theme-dark" : "theme-system"} />
+          </button>
+          <button
+            className="icon-btn"
+            title={t(language, "outlinePane")}
+            aria-label={t(language, "outlinePane")}
+            aria-pressed={showOutline}
+            onClick={() => {
+              if (narrow) {
+                setNarrowSidebarOpen((value) => (settings.sidebarMode === "outline" ? !value : true));
+                void persist({ ...snapshotSession(), sidebarMode: "outline" });
+              } else {
+                void persist({ ...snapshotSession(), outlineCollapsed: !settings.outlineCollapsed });
               }
-            />
+            }}
+          >
+            <Icon name="outline" />
           </button>
           <div className="menu-wrap" onClick={(event) => event.stopPropagation()}>
             <button
@@ -1373,7 +1937,7 @@ export default function App() {
                               label: t(language, "removeRecent"),
                               onClick: () => {
                                 void persist({
-                                  ...settingsRef.current,
+                                  ...snapshotSession(),
                                   recentFiles: settingsRef.current.recentFiles.filter((file) => file !== item),
                                 });
                               },
@@ -1381,7 +1945,7 @@ export default function App() {
                           ]);
                           return;
                         }
-                        void openPath(item, { target: "current" });
+                        void openDocument(item);
                       }}
                     >
                       {fileName(item)}
@@ -1390,13 +1954,7 @@ export default function App() {
                   );
                 })}
                 {settings.recentFiles.length > 0 && (
-                  <button
-                    className="menu-item"
-                    onClick={() => {
-                      setMenu(null);
-                      void persist({ ...settings, recentFiles: [] });
-                    }}
-                  >
+                  <button className="menu-item" onClick={() => void persist({ ...snapshotSession(), recentFiles: [] })}>
                     {t(language, "clearRecent")}
                   </button>
                 )}
@@ -1404,11 +1962,7 @@ export default function App() {
             )}
           </div>
           <div className="menu-wrap" onClick={(event) => event.stopPropagation()}>
-            <button
-              className="icon-btn"
-              title={t(language, "settings")}
-              onClick={() => setMenu(menu === "settings" ? null : "settings")}
-            >
+            <button className="icon-btn" title={t(language, "settings")} onClick={() => setMenu(menu === "settings" ? null : "settings")}>
               <Icon name="settings" />
             </button>
             {menu === "settings" && (
@@ -1417,9 +1971,7 @@ export default function App() {
                   {t(language, "theme")}
                   <select
                     value={settings.theme}
-                    onChange={(event) =>
-                      void persist({ ...settings, theme: event.target.value as ThemePreference })
-                    }
+                    onChange={(event) => void persist({ ...snapshotSession(), theme: event.target.value as ThemePreference })}
                   >
                     <option value="system">{t(language, "themeSystem")}</option>
                     <option value="light">{t(language, "themeLight")}</option>
@@ -1431,10 +1983,7 @@ export default function App() {
                   <select
                     value={settings.language}
                     onChange={(event) =>
-                      void persist({
-                        ...settings,
-                        language: event.target.value as LanguagePreference,
-                      })
+                      void persist({ ...snapshotSession(), language: event.target.value as LanguagePreference })
                     }
                   >
                     <option value="system">{t(language, "languageSystem")}</option>
@@ -1442,45 +1991,11 @@ export default function App() {
                     <option value="en">{t(language, "languageEn")}</option>
                   </select>
                 </label>
-                <label>
-                  {t(language, "readingWidth")}
-                  <div className="width-row">
-                    {(["narrow", "standard", "wide"] as ReadingWidth[]).map((width) => (
-                      <button
-                        key={width}
-                        type="button"
-                        className={settings.readingWidth === width ? "active" : ""}
-                        onClick={() => void persist({ ...settings, readingWidth: width })}
-                      >
-                        {t(
-                          language,
-                          width === "narrow" ? "widthNarrow" : width === "wide" ? "widthWide" : "widthStandard",
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </label>
-                <label>
-                  {t(language, "fontSize")}
-                  <div className="font-row">
-                    <button type="button" onClick={() => changeFontScale(settings.fontScale - 0.1)}>
-                      A-
-                    </button>
-                    <button type="button" onClick={() => changeFontScale(1)}>
-                      {Math.round(settings.fontScale * 100)}%
-                    </button>
-                    <button type="button" onClick={() => changeFontScale(settings.fontScale + 0.1)}>
-                      A+
-                    </button>
-                  </div>
-                </label>
                 <label className="menu-check">
                   <input
                     type="checkbox"
                     checked={settings.invertFigures}
-                    onChange={(event) =>
-                      void persist({ ...settings, invertFigures: event.target.checked })
-                    }
+                    onChange={(event) => void persist({ ...snapshotSession(), invertFigures: event.target.checked })}
                   />
                   {t(language, "invertFigures")}
                 </label>
@@ -1490,7 +2005,7 @@ export default function App() {
                     checked={settings.figureFit}
                     onChange={(event) => {
                       const figureFit = event.target.checked;
-                      void persist({ ...settings, figureFit });
+                      void persist({ ...snapshotSession(), figureFit });
                       if (previewRef.current) {
                         applyFigureFitMode(previewRef.current, figureFit, language);
                       }
@@ -1523,10 +2038,8 @@ export default function App() {
             setFindQuery(value);
             setFindIndex(0);
           }}
-          onToggleCase={() =>
-            void persist({ ...settings, findCaseSensitive: !settings.findCaseSensitive })
-          }
-          onToggleWord={() => void persist({ ...settings, findWholeWord: !settings.findWholeWord })}
+          onToggleCase={() => void persist({ ...snapshotSession(), findCaseSensitive: !settings.findCaseSensitive })}
+          onToggleWord={() => void persist({ ...snapshotSession(), findWholeWord: !settings.findWholeWord })}
           onNext={() => runFind(1)}
           onPrev={() => runFind(-1)}
           onClose={closeFind}
@@ -1534,134 +2047,51 @@ export default function App() {
       )}
 
       <div className="workspace">
-        {!settings.outlineCollapsed && (
+        {(narrow ? narrowSidebarOpen : showFiles) && (
           <>
             <aside
-              className="outline"
-              ref={outlineRef}
-              style={{ width: clampOutlineWidth(settings.outlineWidth) }}
+              className={`outline files-pane ${narrow ? "merged" : ""}`}
+              ref={narrow && settings.sidebarMode === "outline" ? outlineRef : undefined}
+              style={{ width: clampPaneWidth(settings[leftPaneWidth]) }}
             >
-              {docTitle && settings.sidebarMode === "outline" && (
-                <button
-                  className="outline-doc-title"
-                  title={docTitle.text}
-                  onClick={() => {
-                    if (settings.viewMode === "source") {
-                      sourceRef.current?.scrollToLine(1);
-                    } else if (previewRef.current) {
-                      previewRef.current.scrollTop = 0;
-                    }
-                  }}
-                >
-                  {docTitle.text}
-                </button>
+              {narrow && (
+                <div className="sidebar-tabs">
+                  {(["outline", "files"] as SidebarMode[]).map((mode) => (
+                    <button
+                      key={mode}
+                      aria-pressed={settings.sidebarMode === mode}
+                      className={settings.sidebarMode === mode ? "active" : ""}
+                      onClick={() => void persist({ ...snapshotSession(), sidebarMode: mode })}
+                    >
+                      {t(language, mode)}
+                    </button>
+                  ))}
+                </div>
               )}
-              <div className="sidebar-tabs">
-                {(["outline", "files"] as SidebarMode[]).map((mode) => (
-                  <button
-                    key={mode}
-                    className={settings.sidebarMode === mode ? "active" : ""}
-                    onClick={() => void persist({ ...settings, sidebarMode: mode })}
-                  >
-                    {t(language, mode)}
-                  </button>
-                ))}
-              </div>
-              {settings.sidebarMode === "files" ? (
-                <>
-                  <input
-                    className="file-filter"
-                    value={fileFilter}
-                    placeholder={t(language, "filterFiles")}
-                    onChange={(event) => setFileFilter(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") {
-                        setFileFilter("");
-                      }
-                    }}
-                  />
-                  {filteredSiblings.length === 0 ? (
-                    <p className="sidebar-empty">
-                      {siblings.length === 0 ? t(language, "noFiles") : t(language, "noMatchFiles")}
-                    </p>
-                  ) : (
-                    filteredSiblings.map((item) => (
-                      <button
-                        key={item.path}
-                        className={`outline-item file-item ${path && samePath(item.path, path) ? "active" : ""}`}
-                        title={item.path}
-                        onClick={(event) =>
-                          void openPath(item.path, {
-                            target: event.ctrlKey || event.metaKey ? "new" : "current",
-                          })
-                        }
-                        onAuxClick={(event) => {
-                          if (event.button === 1) {
-                            event.preventDefault();
-                            void openPath(item.path, { target: "new" });
-                          }
-                        }}
-                      >
-                        <span>{highlightName(item.name, fileFilter.trim())}</span>
-                      </button>
-                    ))
-                  )}
-                </>
-              ) : (
-                visibleOutline.map((item) => {
-                  const itemIndex = outline.findIndex((entry) => entry.id === item.id);
-                  const hasChildren = (outline[itemIndex + 1]?.level ?? 0) > item.level;
-                  return (
-                    <div key={item.id} className={`outline-row level-${item.level}`}>
-                      {hasChildren ? (
-                        <button
-                          className={`outline-fold ${collapsedIds.has(item.id) ? "collapsed" : ""}`}
-                          onClick={() =>
-                            setCollapsedIds((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(item.id)) {
-                                next.delete(item.id);
-                              } else {
-                                next.add(item.id);
-                              }
-                              return next;
-                            })
-                          }
-                        >
-                          {collapsedIds.has(item.id) ? "▸" : "▾"}
-                        </button>
-                      ) : (
-                        <span className="outline-fold-spacer" />
-                      )}
-                      <button
-                        data-outline-id={item.id}
-                        className={`outline-item level-${item.level} ${activeOutlineId === item.id ? "active" : ""}`}
-                        title={item.text}
-                        onClick={() => jumpToHeading(item)}
-                      >
-                        <span>{item.text}</span>
-                      </button>
-                    </div>
-                  );
-                })
+              {!narrow && (
+                <div className="pane-label">
+                  <Icon name="open" />
+                  {t(language, "files")}
+                </div>
               )}
+              {narrow && settings.sidebarMode === "outline" ? outlineList : filesList}
             </aside>
             <div
               className="outline-resizer"
               onMouseDown={(event) => {
                 event.preventDefault();
                 const startX = event.clientX;
-                const startWidth = settingsRef.current.outlineWidth;
+                const startWidth = event.currentTarget.previousElementSibling?.clientWidth ?? settingsRef.current[leftPaneWidth];
                 const onMove = (moveEvent: MouseEvent) => {
-                  const width = clampOutlineWidth(startWidth + moveEvent.clientX - startX);
-                  const next = { ...settingsRef.current, outlineWidth: width };
+                  const width = clampPaneWidth(startWidth + moveEvent.clientX - startX);
+                  const next = { ...settingsRef.current, [leftPaneWidth]: width };
                   settingsRef.current = next;
                   setSettings(next);
                 };
                 const onUp = () => {
                   window.removeEventListener("mousemove", onMove);
                   window.removeEventListener("mouseup", onUp);
-                  void persist({ ...settingsRef.current });
+                  void persist({ ...snapshotSession(), [leftPaneWidth]: settingsRef.current[leftPaneWidth] });
                 };
                 window.addEventListener("mousemove", onMove);
                 window.addEventListener("mouseup", onUp);
@@ -1682,69 +2112,37 @@ export default function App() {
                 {settings.recentFiles.length > 0 && (
                   <div className="empty-recent">
                     <h2>{t(language, "emptyRecent")}</h2>
-                    {settings.recentFiles.slice(0, 8).map((item) => {
-                      const missing = recentExists[item] === false;
-                      return (
-                        <button
-                          key={item}
-                          className={`recent-row ${missing ? "missing" : ""}`}
-                          onClick={() => {
-                            if (missing) {
-                              pushToast("error", t(language, "fileMissing"), [
-                                {
-                                  label: t(language, "removeRecent"),
-                                  onClick: () => {
-                                    void persist({
-                                      ...settingsRef.current,
-                                      recentFiles: settingsRef.current.recentFiles.filter((file) => file !== item),
-                                    });
-                                  },
-                                },
-                              ]);
-                              return;
-                            }
-                            void openPath(item, { target: "current" });
-                          }}
-                        >
-                          <span>
-                            {fileName(item)}
-                            <small>{dirName(item)}</small>
-                          </span>
-                        </button>
-                      );
-                    })}
+                    {settings.recentFiles.slice(0, 8).map((item) => (
+                      <button
+                        key={item}
+                        className={`recent-row ${recentExists[item] === false ? "missing" : ""}`}
+                        onClick={() => void openDocument(item)}
+                      >
+                        <span>
+                          {fileName(item)}
+                          <small>{dirName(item)}</small>
+                        </span>
+                      </button>
+                    ))}
                   </div>
                 )}
-                <div className="empty-shortcuts">
-                  <h2>{t(language, "emptyShortcuts")}</h2>
-                  <div className="shortcut-row">
-                    <span>{t(language, "open")}</span>
-                    <kbd>Ctrl+O</kbd>
-                  </div>
-                  <div className="shortcut-row">
-                    <span>{t(language, "quickOpen")}</span>
-                    <kbd>Ctrl+P</kbd>
-                  </div>
-                  <div className="shortcut-row">
-                    <span>{t(language, "find")}</span>
-                    <kbd>Ctrl+F</kbd>
-                  </div>
-                  <div className="shortcut-row">
-                    <span>{t(language, "shortcuts")}</span>
-                    <kbd>F1</kbd>
-                  </div>
-                </div>
               </div>
             </div>
-          ) : settings.viewMode === "source" ? (
-            <SourceView
-              ref={sourceRef}
-              content={content}
-              theme={theme}
-              onScroll={updateProgressAndSpy}
-            />
+          ) : loadError ? (
+            <div className="empty-state">
+              <div className="empty-card">
+                <h1>{t(language, "unreadableFile")}</h1>
+                <p>{loadError}</p>
+                <button className="empty-open" onClick={() => void refresh()}>
+                  {t(language, "retryLoad")}
+                </button>
+              </div>
+            </div>
+          ) : viewMode === "source" ? (
+            <SourceView key={previewEpoch} ref={sourceRef} content={content} theme={theme} onScroll={updateProgressAndSpy} />
           ) : (
             <div
+              key={previewEpoch}
               ref={previewRef}
               className={`preview markdown-body ${settings.invertFigures ? "invert-figures" : ""}`}
               onClick={(event) => void onPreviewClick(event)}
@@ -1755,22 +2153,53 @@ export default function App() {
           {findOpen && findMarks.length > 0 && (
             <div className="find-rail">
               {findMarks.map((mark, index) => (
-                <i
-                  key={`${mark.ratio}-${index}`}
-                  className={mark.current ? "current" : ""}
-                  style={{ top: `${mark.ratio * 100}%` }}
-                />
+                <i key={`${mark.ratio}-${index}`} className={mark.current ? "current" : ""} style={{ top: `${mark.ratio * 100}%` }} />
               ))}
             </div>
           )}
         </main>
+
+        {!narrow && showOutline && (
+          <>
+            <div
+              className="outline-resizer"
+              onMouseDown={(event) => {
+                event.preventDefault();
+                const startX = event.clientX;
+                const startWidth = event.currentTarget.nextElementSibling?.clientWidth ?? settingsRef.current.outlineWidth;
+                const onMove = (moveEvent: MouseEvent) => {
+                  const width = clampPaneWidth(startWidth - (moveEvent.clientX - startX));
+                  const next = { ...settingsRef.current, outlineWidth: width };
+                  settingsRef.current = next;
+                  setSettings(next);
+                };
+                const onUp = () => {
+                  window.removeEventListener("mousemove", onMove);
+                  window.removeEventListener("mouseup", onUp);
+                  void persist({ ...snapshotSession(), outlineWidth: settingsRef.current.outlineWidth });
+                };
+                window.addEventListener("mousemove", onMove);
+                window.addEventListener("mouseup", onUp);
+              }}
+            />
+            <aside className="outline outline-pane" ref={outlineRef} style={{ width: clampPaneWidth(settings.outlineWidth) }}>
+              <div className="pane-label">
+                <Icon name="outline" />
+                {t(language, "outline")}
+              </div>
+              {outlineList}
+            </aside>
+          </>
+        )}
       </div>
 
       <StatusBar
         language={language}
         path={path}
+        heading={currentHeading}
         encoding={encoding}
         statsLabel={statsLabel}
+        progress={progress}
         fontScale={settings.fontScale}
         reloadLabel={reloadLabel}
         reloadFresh={reloadFresh}
@@ -1820,17 +2249,23 @@ export default function App() {
       />
 
       <ToastHost toasts={toasts} onDismiss={dismissToast} />
-
       {dragging && (
         <div className="drop-overlay">
           <div className="drop-card">{t(language, "dropHint")}</div>
         </div>
       )}
-
       {lightbox && (
-        <Lightbox payload={lightbox} language={language} onClose={() => setLightbox(null)} />
+        <Lightbox
+          payload={lightbox}
+          language={language}
+          onClose={() => setLightbox(null)}
+          onClosedFocus={() => {
+            if (lightbox.originId) {
+              (previewRef.current?.querySelector(`[data-figure-id="${lightbox.originId}"]`) as HTMLElement | null)?.focus({ preventScroll: true });
+            }
+          }}
+        />
       )}
-
       {palette && (
         <Palette
           language={language}
@@ -1846,20 +2281,13 @@ export default function App() {
               }
               return;
             }
-            void openPath(item.id, { target: openNew ? "new" : "current" });
+            void openDocument(item.id, { target: openNew ? "new" : "current" });
           }}
         />
       )}
-
       {shortcutsOpen && <ShortcutsDialog language={language} onClose={() => setShortcutsOpen(false)} />}
-
       {contextMenu && (
-        <ContextMenu
-          x={contextMenu.x}
-          y={contextMenu.y}
-          items={contextMenu.items}
-          onClose={() => setContextMenu(null)}
-        />
+        <ContextMenu x={contextMenu.x} y={contextMenu.y} items={contextMenu.items} onClose={() => setContextMenu(null)} />
       )}
     </div>
   );

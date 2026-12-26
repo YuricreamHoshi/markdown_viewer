@@ -30,20 +30,29 @@ md.validateLink = (url) => {
   return defaultValidateLink(url);
 };
 
+const LANGUAGE_NAMES = new Map([
+  ["ts", "TypeScript"], ["js", "JavaScript"], ["tsx", "TypeScript JSX"], ["jsx", "JavaScript JSX"],
+  ["py", "Python"], ["md", "Markdown"], ["sh", "Shell"], ["rs", "Rust"],
+]);
+
 const defaultFence =
   md.renderer.rules.fence ??
   ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
 
 md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   const lang = tokens[idx].info.trim().split(/\s+/g)[0]?.toLowerCase() ?? "";
+  const line = sourceLine(tokens[idx], env);
+  const end = sourceEnd(tokens[idx], env);
   if (lang === "mermaid" || lang === "plantuml" || lang === "puml") {
     const type = lang === "mermaid" ? "mermaid" : "plantuml";
     const source = md.utils.escapeHtml(tokens[idx].content);
-    return `<div class="diagram diagram-placeholder" data-diagram-type="${type}"><div class="diagram-pending"></div><pre class="diagram-source">${source}</pre></div>\n`;
+    return `<div class="diagram diagram-placeholder" data-diagram-type="${type}" data-source-line="${line}" data-source-end="${end}"><div class="diagram-pending"></div><pre class="diagram-source">${source}</pre></div>\n`;
   }
   const rendered = defaultFence(tokens, idx, options, env, self);
-  const label = md.utils.escapeHtml(lang || "text");
-  return `<div class="code-block"><div class="code-meta"><span>${label}</span><button type="button" data-copy></button></div>${rendered}</div>\n`;
+  const label = md.utils.escapeHtml(LANGUAGE_NAMES.get(lang) ?? (lang || "text"));
+  const badge = md.utils.escapeHtml((lang || "txt").slice(0, 3).toUpperCase());
+  const raw = md.utils.escapeHtml(tokens[idx].content);
+  return `<div class="code-block" data-source-line="${line}" data-source-end="${end}"><div class="code-meta"><span><b>${badge}</b>${label}</span><button type="button" data-wrap></button><button type="button" data-fold></button><button type="button" data-copy></button></div><span class="code-raw" hidden>${raw}</span>${rendered}</div>\n`;
 };
 
 const defaultTableOpen =
@@ -54,9 +63,26 @@ const defaultTableClose =
   ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
 
 md.renderer.rules.table_open = (tokens, idx, options, env, self) =>
-  `<div class="table-wrap">${defaultTableOpen(tokens, idx, options, env, self)}`;
+  `<div class="table-wrap" data-source-line="${sourceLine(tokens[idx], env)}" data-source-end="${sourceEnd(tokens[idx], env)}"><div class="table-meta"><span></span><button type="button" data-copy-table></button></div><div class="table-scroll">${defaultTableOpen(tokens, idx, options, env, self)}`;
 md.renderer.rules.table_close = (tokens, idx, options, env, self) =>
-  `${defaultTableClose(tokens, idx, options, env, self)}</div>`;
+  `${defaultTableClose(tokens, idx, options, env, self)}</div></div>`;
+
+md.core.ruler.push("source_lines", (state) => {
+  for (const token of state.tokens) {
+    if (!token.map || token.nesting === -1) {
+      continue;
+    }
+    if (
+      token.type.endsWith("_open") ||
+      token.type === "fence" ||
+      token.type === "hr" ||
+      token.type === "html_block"
+    ) {
+      token.attrSet("data-source-line", String(sourceLine(token, state.env)));
+      token.attrSet("data-source-end", String(sourceEnd(token, state.env)));
+    }
+  }
+});
 
 export function stripFrontMatter(source: string): string {
   if (!source.startsWith("---")) {
@@ -109,7 +135,8 @@ export function collectRelatedHrefs(source: string): string[] {
 export function renderMarkdown(source: string): { html: string; outline: OutlineItem[] } {
   const stripped = stripFrontMatter(source);
   const lineOffset = source.slice(0, source.length - stripped.length).split(/\r?\n/).length - 1;
-  const tokens = md.parse(relaxCjkEmphasis(stripped), {});
+  const env = { lineOffset: Math.max(0, lineOffset) };
+  const tokens = md.parse(relaxCjkEmphasis(stripped), env);
   const outline: OutlineItem[] = [];
   const used = new Map<string, number>();
 
@@ -130,7 +157,18 @@ export function renderMarkdown(source: string): { html: string; outline: Outline
     });
   }
 
-  return { html: md.renderer.render(tokens, md.options, {}), outline };
+  return { html: md.renderer.render(tokens, md.options, env), outline };
+}
+
+function sourceLine(token: { map?: [number, number] | null }, env: unknown) {
+  const offset =
+    env && typeof env === "object" && "lineOffset" in env ? Number((env as { lineOffset?: number }).lineOffset) || 0 : 0;
+  return (token.map?.[0] ?? 0) + 1 + Math.max(0, offset);
+}
+
+function sourceEnd(token: { map?: [number, number] | null }, env: unknown) {
+  const length = token.map ? token.map[1] - token.map[0] : 1;
+  return sourceLine(token, env) + Math.max(0, length - 1);
 }
 
 export function slugify(text: string): string {

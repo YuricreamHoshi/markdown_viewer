@@ -1,5 +1,5 @@
 import DOMPurify from "dompurify";
-import { openExternal, readImageDataUrl, resolveLink } from "./api";
+import { openExternal, resolveLink } from "./api";
 import { t } from "./i18n";
 import type { LightboxPayload, ResolvedLanguage, ToastKind } from "./types";
 
@@ -17,11 +17,12 @@ export async function enhanceFigures(
   options: FigureEnhanceOptions,
 ) {
   wrapStandaloneImages(root);
-  await inlineSvgImages(root, filePath, isCurrent);
+  await inlineSvgImages(root, isCurrent);
   if (!isCurrent()) {
     return;
   }
   await attachFigureChrome(root, filePath, language, isCurrent, onOpen, options);
+  if (!isCurrent()) return;
   attachDiagramChrome(root, language, onOpen, options);
   applyFigureFitMode(root, options.fit, language);
 }
@@ -33,16 +34,6 @@ export function applyFigureFitMode(root: HTMLElement, fit: boolean, language: Re
   }
 }
 
-export function enhanceCodeBlocks(root: HTMLElement, language: ResolvedLanguage) {
-  const blocks = Array.from(root.querySelectorAll(".code-block")) as HTMLElement[];
-  for (const block of blocks) {
-    const button = block.querySelector("[data-copy]") as HTMLButtonElement | null;
-    if (button && !button.dataset.ready) {
-      button.dataset.ready = "1";
-      button.textContent = t(language, "copy");
-    }
-  }
-}
 
 function wrapStandaloneImages(root: HTMLElement) {
   const images = Array.from(root.querySelectorAll("img"));
@@ -51,15 +42,21 @@ function wrapStandaloneImages(root: HTMLElement) {
       continue;
     }
     const parent = image.parentElement;
+    if (image.closest("a")) continue;
     const figure = document.createElement("figure");
     figure.className = "figure-block";
     if (parent?.tagName === "P" && parent.childNodes.length === 1) {
+      for (const key of ["sourceLine", "sourceEnd"]) {
+        if (parent.dataset[key]) figure.dataset[key] = parent.dataset[key];
+      }
       parent.replaceWith(figure);
     } else {
       image.replaceWith(figure);
     }
+    const original = image.dataset.originalSrc ?? image.getAttribute("src") ?? "";
+    if (!original.startsWith("data:")) figure.dataset.originalSrc = original;
     figure.appendChild(image);
-    if (image.alt) {
+    if (image.alt && !image.dataset.unavailable) {
       const caption = document.createElement("figcaption");
       caption.textContent = image.alt;
       figure.appendChild(caption);
@@ -69,26 +66,19 @@ function wrapStandaloneImages(root: HTMLElement) {
 
 async function inlineSvgImages(
   root: HTMLElement,
-  filePath: string,
   isCurrent: () => boolean,
 ) {
   const images = Array.from(root.querySelectorAll(".figure-block img")) as HTMLImageElement[];
   await Promise.all(
     images.map(async (image) => {
       const src = image.getAttribute("src") ?? "";
-      if (!/\.svg($|\?)/i.test(src) && !src.startsWith("data:image/svg+xml")) {
+      if (!src.startsWith("data:image/svg+xml")) {
         return;
       }
       try {
-        const dataUrl = /^(https?:|data:)/i.test(src)
-          ? src
-          : await readImageDataUrl(filePath, src);
-        if (!isCurrent()) {
-          return;
-        }
-        const svgText = await decodeSvg(dataUrl);
+        const svgText = await decodeSvg(src);
+        if (!isCurrent()) return;
         if (!svgText.includes("<svg")) {
-          image.src = dataUrl;
           return;
         }
         const holder = document.createElement("div");
@@ -96,13 +86,15 @@ async function inlineSvgImages(
         holder.innerHTML = DOMPurify.sanitize(svgText, {
           USE_PROFILES: { svg: true, svgFilters: true },
         });
-        rememberSvgSize(holder.querySelector("svg"));
+        const svg = holder.querySelector("svg");
+        if (!svg) return;
+        rememberSvgSize(svg);
         image.replaceWith(holder);
       } catch {
         if (!isCurrent()) {
           return;
         }
-        image.alt = image.alt || src;
+        image.alt = image.alt || image.dataset.originalSrc || "SVG";
       }
     }),
   );
@@ -126,11 +118,9 @@ async function attachFigureChrome(
     if (!isCurrent()) {
       return;
     }
-    if (!figure.querySelector(".figure-toolbar")) {
-      figure.appendChild(createToolbar(language, figure, onOpen, options, false));
-    }
-    const image = figure.querySelector("img") as HTMLImageElement | null;
-    const src = image?.getAttribute("src") ?? "";
+    if (figure.querySelector(".figure-toolbar") || figure.querySelector("img[data-unavailable]")) continue;
+    figure.prepend(createToolbar(language, figure, onOpen, options, false));
+    const src = figure.dataset.originalSrc ?? "";
     const companion = src.replace(/\.svg($|\?)/i, ".drawio$1");
     if (companion !== src && !figure.querySelector(".figure-source")) {
       try {
@@ -154,13 +144,6 @@ async function attachFigureChrome(
         // Companion source is optional.
       }
     }
-    figure.addEventListener("click", (event) => {
-      const target = event.target as HTMLElement;
-      if (target.closest(".figure-toolbar, .figure-source, a")) {
-        return;
-      }
-      onOpen(payloadFromFigure(figure));
-    });
   }
 }
 
@@ -173,12 +156,8 @@ function attachDiagramChrome(
   const diagrams = Array.from(root.querySelectorAll(".diagram.diagram-ready")) as HTMLElement[];
   for (const diagram of diagrams) {
     rememberSvgSize(diagram.querySelector("svg"));
-    if (!diagram.querySelector(".figure-toolbar")) {
-      diagram.appendChild(createToolbar(language, diagram, onOpen, options, true));
-    }
-    diagram.addEventListener("dblclick", () => {
-      onOpen(payloadFromFigure(diagram));
-    });
+    if (diagram.querySelector(".figure-toolbar")) continue;
+    diagram.prepend(createToolbar(language, diagram, onOpen, options, true));
   }
 }
 
@@ -189,32 +168,70 @@ function createToolbar(
   options: FigureEnhanceOptions,
   withSource = false,
 ) {
+  const open = (initialScale: "fit" | "actual") => {
+    const image = host.querySelector("img");
+    if (image?.complete && !image.naturalWidth) return;
+    onOpen({ ...payloadFromFigure(host), initialScale, originId: host.dataset.figureId });
+  };
+  host.onclick = (event) => {
+    if ((event.target as Element).closest("img, svg") && !(event.target as Element).closest("a")) open("fit");
+  };
+  host.onkeydown = (event) => {
+    if (event.target === host && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      open("fit");
+    }
+  };
   const toolbar = document.createElement("div");
   toolbar.className = "figure-toolbar";
+  const title = document.createElement("span");
+  const type = host.dataset.diagramType;
+  const path = host.dataset.originalSrc;
+  if (type) {
+    title.textContent = type === "plantuml" ? "PlantUML" : "Mermaid";
+  } else {
+    const name = path?.split(/[/\\]/).pop();
+    title.textContent = name || host.querySelector("figcaption")?.textContent || "";
+    title.title = title.textContent;
+  }
+  toolbar.append(title);
   const fitButton = toolButton(host.classList.contains("actual") ? t(language, "fitWidth") : t(language, "originalSize"), () => {
     const nextFit = host.classList.contains("actual");
     setHostFit(host, nextFit, language);
     fitButton.textContent = nextFit ? t(language, "originalSize") : t(language, "fitWidth");
   });
   fitButton.dataset.fitToggle = "1";
-  toolbar.append(
-    toolButton(t(language, "expand"), () => onOpen(payloadFromFigure(host))),
-    toolButton(t(language, "actualSize"), () =>
-      onOpen({ ...payloadFromFigure(host), initialScale: "actual" }),
-    ),
-    fitButton,
+  const more = document.createElement("div");
+  more.className = "figure-more";
+  more.append(
+    toolButton(t(language, "actualSize"), () => open("actual")),
     toolButton(t(language, "copyPng"), () => {
       void copyFigurePng(host, language, options.notify);
     }),
-    toolButton(t(language, "exportSvg"), () => exportFigureSvg(host)),
+  );
+  if (host.querySelector("svg")) {
+    more.append(toolButton(t(language, "exportSvg"), () => exportFigureSvg(host)));
+  }
+  toolbar.append(
+    toolButton(t(language, "expand"), () => open("fit")),
+    fitButton,
+    toolButton(t(language, "moreActions"), () => {
+      more.classList.toggle("open");
+    }),
+    more,
   );
   if (withSource) {
-    toolbar.append(
-      toolButton(t(language, "viewSource"), () => {
-        host.classList.toggle("show-source");
-      }),
-    );
+    const sourceButton = toolButton(t(language, "viewSource"), () => {
+      const shown = host.classList.toggle("show-source");
+      sourceButton.textContent = t(language, shown ? "hideSource" : "viewSource");
+      sourceButton.setAttribute("aria-expanded", String(shown));
+    });
+    title.after(sourceButton);
   }
+  if (!host.dataset.figureId) {
+    host.dataset.figureId = `figure-${Math.random().toString(36).slice(2, 8)}`;
+  }
+  host.tabIndex = 0;
   return toolbar;
 }
 
@@ -240,12 +257,16 @@ function payloadFromFigure(host: HTMLElement): LightboxPayload {
     "figure";
   const source = host.querySelector(".diagram-source")?.textContent ?? undefined;
   if (svg) {
-    return { title: caption, kind: "svg", svg: svg.outerHTML, source, initialScale: "fit" };
+    const clone = svg.cloneNode(true) as SVGSVGElement;
+    clone.style.maxWidth = "none";
+    clone.style.width = (svg.dataset.naturalWidth || svg.clientWidth) + "px";
+    clone.style.height = (svg.dataset.naturalHeight || svg.clientHeight) + "px";
+    return { title: caption, kind: "svg", svg: clone.outerHTML, source, initialScale: "fit" };
   }
   return {
     title: caption,
     kind: "image",
-    src: image?.currentSrc || image?.src,
+    src: image?.src,
     source,
     initialScale: "fit",
   };
@@ -346,11 +367,12 @@ function setHostFit(host: HTMLElement, fit: boolean, language: ResolvedLanguage)
   if (svg) {
     rememberSvgSize(svg);
     if (fit) {
-      svg.removeAttribute("width");
-      svg.removeAttribute("height");
+      if (!svg.hasAttribute("viewBox") && svg.dataset.naturalWidth && svg.dataset.naturalHeight) {
+        svg.setAttribute("viewBox", `0 0 ${svg.dataset.naturalWidth} ${svg.dataset.naturalHeight}`);
+      }
       svg.style.maxWidth = "100%";
       svg.style.height = "auto";
-      svg.style.width = "auto";
+      svg.style.width = svg.dataset.naturalWidth ? svg.dataset.naturalWidth + "px" : "100%";
     } else {
       const width = svg.dataset.naturalWidth;
       const height = svg.dataset.naturalHeight;

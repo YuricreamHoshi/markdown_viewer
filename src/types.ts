@@ -5,6 +5,7 @@ export type SidebarMode = "outline" | "files";
 export type ResolvedLanguage = "zh" | "en";
 export type ResolvedTheme = "light" | "dark";
 export type ReadingWidth = "narrow" | "standard" | "wide";
+export type LineSpacing = "compact" | "standard" | "relaxed";
 export type OpenTarget = "current" | "new";
 export type ToastKind = "info" | "success" | "error";
 
@@ -43,13 +44,48 @@ export interface WindowState {
   maximized?: boolean;
 }
 
+export interface ReadingPosition {
+  mode: ViewMode;
+  headingId: string | null;
+  sourceLine: number;
+  blockKey?: string | null;
+  blockOffset: number;
+  scrollTop: number;
+}
+
+export interface HistoryEntry {
+  path: string;
+  hash: string | null;
+  position: ReadingPosition;
+}
+
+export interface SessionTab {
+  id: string;
+  path: string;
+  heading?: string | null;
+  viewMode: ViewMode;
+  position: ReadingPosition;
+  history: HistoryEntry[];
+  historyIndex: number;
+}
+
+export interface SessionState {
+  version: number;
+  tabs: SessionTab[];
+  activeTabId: string | null;
+  activationOrder: string[];
+  closedTabs: SessionTab[];
+}
+
 export interface Settings {
   lastFile: string | null;
   theme: ThemePreference;
   language: LanguagePreference;
   fontScale: number;
   outlineCollapsed: boolean;
+  filesCollapsed: boolean;
   outlineWidth: number;
+  filesWidth: number;
   sidebarMode: SidebarMode;
   invertFigures: boolean;
   viewMode: ViewMode;
@@ -57,15 +93,12 @@ export interface Settings {
   openTabs: string[];
   window: WindowState | null;
   readingWidth: ReadingWidth;
+  lineSpacing: LineSpacing;
   findCaseSensitive: boolean;
   findWholeWord: boolean;
   figureFit: boolean;
-}
-
-export interface HistoryEntry {
-  path: string;
-  hash: string | null;
-  scrollTop: number;
+  codeWrap: boolean;
+  session: SessionState | null;
 }
 
 export interface OutlineItem {
@@ -76,8 +109,15 @@ export interface OutlineItem {
 }
 
 export interface TabEntry {
+  id: string;
   path: string;
   title: string;
+  heading: string | null;
+  viewMode: ViewMode;
+  position: ReadingPosition;
+  history: HistoryEntry[];
+  historyIndex: number;
+  loadError: string | null;
 }
 
 export interface LightboxPayload {
@@ -87,6 +127,7 @@ export interface LightboxPayload {
   src?: string;
   source?: string;
   initialScale?: "fit" | "actual";
+  originId?: string;
 }
 
 export interface FindOptions {
@@ -118,4 +159,5 @@ export interface OpenPathOptions {
   pushHistory?: boolean;
   restoreScroll?: number;
   target?: OpenTarget;
+  fromStart?: boolean;
 }

@@ -1,16 +1,37 @@
+import { setCodeFold } from "./codeblocks";
 import type { FindMark, FindOptions } from "./types";
 
-const SKIP_SELECTOR = ".diagram-source, .figure-toolbar, .find-skip, .code-meta";
+const SKIP_SELECTOR = ".diagram, .figure-toolbar, .figure-source, .find-skip, .code-meta, .code-gutter, .code-raw, .table-meta, .table-hint, svg, button";
 
 export interface FindResult {
   total: number;
   current: number;
 }
 
+const savedTokens = new WeakMap<Element, Node[]>();
+
+function flattenLine(line: Node) {
+  const text = document.createTextNode(line.textContent ?? "");
+  if (line instanceof Element) {
+    savedTokens.set(line, Array.from(line.childNodes));
+    line.replaceChildren(text);
+  }
+  return text;
+}
+
 export function clearFindMarks(root: HTMLElement) {
   const marks = Array.from(root.querySelectorAll("mark.find-hit"));
+  const parents = new Set<Node>();
   for (const mark of marks) {
     const parent = mark.parentNode;
+    if (parent instanceof Element) {
+      const tokens = savedTokens.get(parent);
+      if (tokens) {
+        parent.replaceChildren(...tokens);
+        savedTokens.delete(parent);
+        continue;
+      }
+    }
     if (!parent) {
       continue;
     }
@@ -18,8 +39,9 @@ export function clearFindMarks(root: HTMLElement) {
       parent.insertBefore(mark.firstChild, mark);
     }
     parent.removeChild(mark);
-    parent.normalize();
+    parents.add(parent);
   }
+  for (const parent of parents) parent.normalize();
 }
 
 export function applyFind(
@@ -34,10 +56,14 @@ export function applyFind(
     return { total: 0, current: 0 };
   }
 
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+  // Highlight.js splits a single expression into several spans. Match each
+  // numbered line as a unit so queries such as "return 20" find the full phrase.
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
     acceptNode(node) {
-      const parent = node.parentElement;
-      if (!parent || parent.closest(SKIP_SELECTOR)) {
+      if (node instanceof Element) {
+        if (node.matches(SKIP_SELECTOR)) return NodeFilter.FILTER_REJECT;
+        if (!node.classList.contains("code-text")) return NodeFilter.FILTER_SKIP;
+      } else if (node.parentElement?.closest(".code-text")) {
         return NodeFilter.FILTER_REJECT;
       }
       if (!node.textContent || !hasMatch(node.textContent, needle, options)) {
@@ -47,14 +73,15 @@ export function applyFind(
     },
   });
 
-  const nodes: Text[] = [];
+  const nodes: Node[] = [];
   while (walker.nextNode()) {
-    nodes.push(walker.currentNode as Text);
+    nodes.push(walker.currentNode);
   }
 
   let total = 0;
   for (const node of nodes) {
-    total += wrapMatches(node, needle, total, options);
+    const plain = node instanceof Text ? node : flattenLine(node);
+    total += wrapMatches(plain, needle, total, options);
   }
 
   if (total === 0) {
@@ -66,16 +93,26 @@ export function applyFind(
   hits.forEach((hit, index) => {
     hit.classList.toggle("find-current", index === current);
   });
-  hits[current]?.scrollIntoView({ block: "center", inline: "nearest" });
+  const currentHit = hits[current];
+  if (currentHit) {
+    const folded = currentHit.closest(".code-block.is-folded");
+    if (folded) setCodeFold(folded, false);
+    currentHit.scrollIntoView({ block: "center", inline: "nearest" });
+  }
   return { total, current: current + 1 };
 }
 
 export function collectFindMarks(root: HTMLElement): FindMark[] {
   const height = Math.max(1, root.scrollHeight);
-  return Array.from(root.querySelectorAll("mark.find-hit")).map((hit) => ({
-    ratio: Math.min(1, Math.max(0, ((hit as HTMLElement).offsetTop + 4) / height)),
-    current: hit.classList.contains("find-current"),
-  }));
+  const origin = root.getBoundingClientRect().top + root.clientTop - root.scrollTop;
+  return Array.from(root.querySelectorAll("mark.find-hit")).map((hit) => {
+    const anchor = hit.getClientRects().length ? hit : hit.closest(".code-block") ?? hit;
+    const y = anchor.getBoundingClientRect().top - origin + 4;
+    return {
+      ratio: Math.min(1, Math.max(0, y / height)),
+      current: hit.classList.contains("find-current"),
+    };
+  });
 }
 
 function wrapMatches(

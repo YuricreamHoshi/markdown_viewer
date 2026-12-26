@@ -1,10 +1,12 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { forwardRef, useEffect, useLayoutEffect, useImperativeHandle, useRef } from "react";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, lineNumbers } from "@codemirror/view";
 import { markdown } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { SearchQuery, getSearchQuery, search, setSearchQuery } from "@codemirror/search";
 import { tags } from "@lezer/highlight";
+import { locateSourceLine, sourceKey } from "../position";
+import type { ReadingPosition } from "../types";
 import type { FindResult } from "../find";
 import type { FindMark, FindOptions, ResolvedTheme } from "../types";
 
@@ -17,6 +19,10 @@ interface SourceViewProps {
 export interface SourceViewHandle {
   scrollToLine: (line: number) => void;
   getTopLine: () => number;
+  getScrollTop: () => number;
+  getLineKey: (line: number) => string | null;
+  getLineOffset: () => number;
+  restoreLine: (position: ReadingPosition, headingLine: number | undefined, isPending: () => boolean) => void;
   getScrollProgress: () => number;
   getSelectedText: () => string;
   applyFind: (query: string, currentIndex: number, options: FindOptions) => FindResult;
@@ -126,8 +132,42 @@ export const SourceView = forwardRef<SourceViewHandle, SourceViewProps>(function
       if (!view) {
         return 1;
       }
-      const block = view.lineBlockAtHeight(view.scrollDOM.scrollTop + 8);
+      // Scroll offsets round to device pixels, while CodeMirror uses fractional line heights.
+      const block = view.lineBlockAtHeight(Math.max(0, view.scrollDOM.scrollTop - view.documentPadding.top + 0.5));
       return view.state.doc.lineAt(block.from).number;
+    },
+    getScrollTop() {
+      return viewRef.current?.scrollDOM.scrollTop ?? 0;
+    },
+    getLineKey(line: number) {
+      const doc = viewRef.current?.state.doc;
+      return doc ? sourceKey(doc.line(line).text) : null;
+    },
+    getLineOffset() {
+      const view = viewRef.current;
+      if (!view) return 0;
+      const top = view.scrollDOM.scrollTop - view.documentPadding.top;
+      return Math.max(0, top - view.lineBlockAtHeight(Math.max(0, top + 0.5)).top);
+    },
+    restoreLine(position, headingLine, isPending) {
+      const view = viewRef.current;
+      if (!view) return;
+      const doc = view.state.doc;
+      const safeLine = locateSourceLine(position, doc.lines, (line) => doc.line(line).text, headingLine);
+      if (safeLine === 1 && (position.mode !== "source" || position.scrollTop === 0)) {
+        view.scrollDOM.scrollTop = 0;
+        return;
+      }
+      const offset = position.mode === "source" ? position.blockOffset : 0;
+      const { from } = doc.line(safeLine);
+      // Let CodeMirror bring the line into its virtual viewport before
+      // applying the offset. It adjusts its own scroll anchor during measure.
+      view.dispatch({ effects: EditorView.scrollIntoView(from, { y: "start", yMargin: 0 }) });
+      requestAnimationFrame(() => {
+        if (!isPending() || viewRef.current !== view || view.state.doc !== doc) return;
+        const block = view.lineBlockAt(from);
+        view.scrollDOM.scrollTop = block.top + view.documentPadding.top + Math.min(offset, block.height - 1);
+      });
     },
     getScrollProgress() {
       const view = viewRef.current;
@@ -196,7 +236,7 @@ export const SourceView = forwardRef<SourceViewHandle, SourceViewProps>(function
     },
   }));
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!hostRef.current) {
       return;
     }
