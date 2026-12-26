@@ -1,7 +1,12 @@
 import DOMPurify from "dompurify";
 import { openExternal, readImageDataUrl, resolveLink } from "./api";
 import { t } from "./i18n";
-import type { LightboxPayload, ResolvedLanguage } from "./types";
+import type { LightboxPayload, ResolvedLanguage, ToastKind } from "./types";
+
+export interface FigureEnhanceOptions {
+  fit: boolean;
+  notify?: (kind: ToastKind, message: string) => void;
+}
 
 export async function enhanceFigures(
   root: HTMLElement,
@@ -9,14 +14,34 @@ export async function enhanceFigures(
   language: ResolvedLanguage,
   isCurrent: () => boolean,
   onOpen: (payload: LightboxPayload) => void,
+  options: FigureEnhanceOptions,
 ) {
   wrapStandaloneImages(root);
   await inlineSvgImages(root, filePath, isCurrent);
   if (!isCurrent()) {
     return;
   }
-  await attachFigureChrome(root, filePath, language, isCurrent, onOpen);
-  attachDiagramChrome(root, language, onOpen);
+  await attachFigureChrome(root, filePath, language, isCurrent, onOpen, options);
+  attachDiagramChrome(root, language, onOpen, options);
+  applyFigureFitMode(root, options.fit, language);
+}
+
+export function applyFigureFitMode(root: HTMLElement, fit: boolean, language: ResolvedLanguage) {
+  const hosts = Array.from(root.querySelectorAll(".figure-block, .diagram.diagram-ready")) as HTMLElement[];
+  for (const host of hosts) {
+    setHostFit(host, fit, language);
+  }
+}
+
+export function enhanceCodeBlocks(root: HTMLElement, language: ResolvedLanguage) {
+  const blocks = Array.from(root.querySelectorAll(".code-block")) as HTMLElement[];
+  for (const block of blocks) {
+    const button = block.querySelector("[data-copy]") as HTMLButtonElement | null;
+    if (button && !button.dataset.ready) {
+      button.dataset.ready = "1";
+      button.textContent = t(language, "copy");
+    }
+  }
 }
 
 function wrapStandaloneImages(root: HTMLElement) {
@@ -71,7 +96,7 @@ async function inlineSvgImages(
         holder.innerHTML = DOMPurify.sanitize(svgText, {
           USE_PROFILES: { svg: true, svgFilters: true },
         });
-        normalizeSvgSize(holder.querySelector("svg"));
+        rememberSvgSize(holder.querySelector("svg"));
         image.replaceWith(holder);
       } catch {
         if (!isCurrent()) {
@@ -94,6 +119,7 @@ async function attachFigureChrome(
   language: ResolvedLanguage,
   isCurrent: () => boolean,
   onOpen: (payload: LightboxPayload) => void,
+  options: FigureEnhanceOptions,
 ) {
   const figures = Array.from(root.querySelectorAll(".figure-block")) as HTMLElement[];
   for (const figure of figures) {
@@ -101,7 +127,7 @@ async function attachFigureChrome(
       return;
     }
     if (!figure.querySelector(".figure-toolbar")) {
-      figure.appendChild(createToolbar(language, figure, onOpen));
+      figure.appendChild(createToolbar(language, figure, onOpen, options, false));
     }
     const image = figure.querySelector("img") as HTMLImageElement | null;
     const src = image?.getAttribute("src") ?? "";
@@ -142,12 +168,13 @@ function attachDiagramChrome(
   root: HTMLElement,
   language: ResolvedLanguage,
   onOpen: (payload: LightboxPayload) => void,
+  options: FigureEnhanceOptions,
 ) {
   const diagrams = Array.from(root.querySelectorAll(".diagram.diagram-ready")) as HTMLElement[];
   for (const diagram of diagrams) {
-    normalizeSvgSize(diagram.querySelector("svg"));
+    rememberSvgSize(diagram.querySelector("svg"));
     if (!diagram.querySelector(".figure-toolbar")) {
-      diagram.appendChild(createToolbar(language, diagram, onOpen, true));
+      diagram.appendChild(createToolbar(language, diagram, onOpen, options, true));
     }
     diagram.addEventListener("dblclick", () => {
       onOpen(payloadFromFigure(diagram));
@@ -159,15 +186,25 @@ function createToolbar(
   language: ResolvedLanguage,
   host: HTMLElement,
   onOpen: (payload: LightboxPayload) => void,
+  options: FigureEnhanceOptions,
   withSource = false,
 ) {
   const toolbar = document.createElement("div");
   toolbar.className = "figure-toolbar";
+  const fitButton = toolButton(host.classList.contains("actual") ? t(language, "fitWidth") : t(language, "originalSize"), () => {
+    const nextFit = host.classList.contains("actual");
+    setHostFit(host, nextFit, language);
+    fitButton.textContent = nextFit ? t(language, "originalSize") : t(language, "fitWidth");
+  });
+  fitButton.dataset.fitToggle = "1";
   toolbar.append(
     toolButton(t(language, "expand"), () => onOpen(payloadFromFigure(host))),
-    toolButton(t(language, "actualSize"), () => onOpen({ ...payloadFromFigure(host), title: `${payloadFromFigure(host).title} · 1:1` })),
+    toolButton(t(language, "actualSize"), () =>
+      onOpen({ ...payloadFromFigure(host), initialScale: "actual" }),
+    ),
+    fitButton,
     toolButton(t(language, "copyPng"), () => {
-      void copyFigurePng(host);
+      void copyFigurePng(host, language, options.notify);
     }),
     toolButton(t(language, "exportSvg"), () => exportFigureSvg(host)),
   );
@@ -203,22 +240,33 @@ function payloadFromFigure(host: HTMLElement): LightboxPayload {
     "figure";
   const source = host.querySelector(".diagram-source")?.textContent ?? undefined;
   if (svg) {
-    return { title: caption, kind: "svg", svg: svg.outerHTML, source };
+    return { title: caption, kind: "svg", svg: svg.outerHTML, source, initialScale: "fit" };
   }
   return {
     title: caption,
     kind: "image",
     src: image?.currentSrc || image?.src,
     source,
+    initialScale: "fit",
   };
 }
 
-async function copyFigurePng(host: HTMLElement) {
-  const blob = await figureToPng(host);
-  if (!blob) {
-    return;
+async function copyFigurePng(
+  host: HTMLElement,
+  language: ResolvedLanguage,
+  notify?: (kind: ToastKind, message: string) => void,
+) {
+  try {
+    const blob = await figureToPng(host);
+    if (!blob) {
+      notify?.("error", t(language, "copyFailed"));
+      return;
+    }
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    notify?.("success", t(language, "copied"));
+  } catch {
+    notify?.("error", t(language, "copyFailed"));
   }
-  await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
 }
 
 function exportFigureSvg(host: HTMLElement) {
@@ -241,7 +289,11 @@ async function figureToPng(host: HTMLElement): Promise<Blob | null> {
     const xml = svg.outerHTML;
     const url = URL.createObjectURL(new Blob([xml], { type: "image/svg+xml" }));
     try {
-      return await rasterize(url, svg.viewBox.baseVal.width || svg.clientWidth, svg.viewBox.baseVal.height || svg.clientHeight);
+      return await rasterize(
+        url,
+        svg.viewBox.baseVal.width || Number(svg.dataset.naturalWidth) || svg.clientWidth,
+        svg.viewBox.baseVal.height || Number(svg.dataset.naturalHeight) || svg.clientHeight,
+      );
     } finally {
       URL.revokeObjectURL(url);
     }
@@ -274,16 +326,49 @@ function rasterize(src: string, width: number, height: number): Promise<Blob | n
   });
 }
 
-function normalizeSvgSize(svg: SVGSVGElement | null) {
+function rememberSvgSize(svg: SVGSVGElement | null) {
   if (!svg) {
     return;
   }
   const box = svg.viewBox?.baseVal;
-  if (box?.width) {
-    svg.setAttribute("width", String(box.width));
-    svg.setAttribute("height", String(box.height || box.width));
+  const width = box?.width || Number(svg.getAttribute("width")) || svg.clientWidth;
+  const height = box?.height || Number(svg.getAttribute("height")) || svg.clientHeight || width;
+  if (width) {
+    svg.dataset.naturalWidth = String(width);
+    svg.dataset.naturalHeight = String(height);
   }
-  svg.style.maxWidth = "none";
+}
+
+function setHostFit(host: HTMLElement, fit: boolean, language: ResolvedLanguage) {
+  host.classList.toggle("fit", fit);
+  host.classList.toggle("actual", !fit);
+  const svg = host.querySelector("svg");
+  if (svg) {
+    rememberSvgSize(svg);
+    if (fit) {
+      svg.removeAttribute("width");
+      svg.removeAttribute("height");
+      svg.style.maxWidth = "100%";
+      svg.style.height = "auto";
+      svg.style.width = "auto";
+    } else {
+      const width = svg.dataset.naturalWidth;
+      const height = svg.dataset.naturalHeight;
+      if (width) {
+        svg.setAttribute("width", width);
+      }
+      if (height) {
+        svg.setAttribute("height", height);
+      }
+      svg.style.maxWidth = "none";
+      svg.style.width = "";
+      svg.style.height = "";
+    }
+  }
+  const toggle = host.querySelector("[data-fit-toggle]");
+  if (toggle) {
+    toggle.textContent = fit ? t(language, "originalSize") : t(language, "fitWidth");
+  }
 }
 
 function downloadUrl(url: string, filename: string) {

@@ -209,6 +209,14 @@ pub fn save_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn paths_exist(paths: Vec<String>) -> Vec<bool> {
+    paths
+        .into_iter()
+        .map(|path| PathBuf::from(path).exists())
+        .collect()
+}
+
+#[tauri::command]
 pub fn get_startup_file() -> Option<String> {
     std::env::args().skip(1).find_map(|arg| {
         let path = PathBuf::from(&arg);

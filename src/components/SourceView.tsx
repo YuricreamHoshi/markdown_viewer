@@ -1,19 +1,27 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import { Compartment, EditorState } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { EditorView, lineNumbers } from "@codemirror/view";
 import { markdown } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { SearchQuery, getSearchQuery, search, setSearchQuery } from "@codemirror/search";
 import { tags } from "@lezer/highlight";
-import type { ResolvedTheme } from "../types";
+import type { FindResult } from "../find";
+import type { FindMark, FindOptions, ResolvedTheme } from "../types";
 
 interface SourceViewProps {
   content: string;
   theme: ResolvedTheme;
+  onScroll?: () => void;
 }
 
 export interface SourceViewHandle {
   scrollToLine: (line: number) => void;
   getTopLine: () => number;
+  getScrollProgress: () => number;
+  getSelectedText: () => string;
+  applyFind: (query: string, currentIndex: number, options: FindOptions) => FindResult;
+  clearFind: () => void;
+  collectFindMarks: () => FindMark[];
 }
 
 const lightHighlight = HighlightStyle.define([
@@ -63,6 +71,15 @@ function editorTheme(theme: ResolvedTheme) {
         ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
           backgroundColor: "var(--accent-soft) !important",
         },
+        ".cm-panels": {
+          display: "none",
+        },
+        ".cm-searchMatch": {
+          backgroundColor: "#fde68a",
+        },
+        ".cm-searchMatch-selected": {
+          backgroundColor: "#fb923c",
+        },
       },
       { dark: theme === "dark" },
     ),
@@ -70,13 +87,27 @@ function editorTheme(theme: ResolvedTheme) {
   ];
 }
 
+function collectMatches(view: EditorView, query: SearchQuery) {
+  const matches: Array<{ from: number; to: number }> = [];
+  if (!query.valid || !query.search) {
+    return matches;
+  }
+  const cursor = query.getCursor(view.state);
+  for (let result = cursor.next(); !result.done; result = cursor.next()) {
+    matches.push({ from: result.value.from, to: result.value.to });
+  }
+  return matches;
+}
+
 export const SourceView = forwardRef<SourceViewHandle, SourceViewProps>(function SourceView(
-  { content, theme },
+  { content, theme, onScroll },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const themeCompartment = useRef(new Compartment());
+  const onScrollRef = useRef(onScroll);
+  onScrollRef.current = onScroll;
 
   useImperativeHandle(ref, () => ({
     scrollToLine(line: number) {
@@ -98,6 +129,71 @@ export const SourceView = forwardRef<SourceViewHandle, SourceViewProps>(function
       const block = view.lineBlockAtHeight(view.scrollDOM.scrollTop + 8);
       return view.state.doc.lineAt(block.from).number;
     },
+    getScrollProgress() {
+      const view = viewRef.current;
+      if (!view) {
+        return 0;
+      }
+      const max = view.scrollDOM.scrollHeight - view.scrollDOM.clientHeight;
+      return max <= 0 ? 0 : view.scrollDOM.scrollTop / max;
+    },
+    getSelectedText() {
+      const view = viewRef.current;
+      if (!view) {
+        return "";
+      }
+      const range = view.state.selection.main;
+      return view.state.sliceDoc(range.from, range.to);
+    },
+    applyFind(query: string, currentIndex: number, options: FindOptions) {
+      const view = viewRef.current;
+      if (!view) {
+        return { total: 0, current: 0 };
+      }
+      const searchQuery = new SearchQuery({
+        search: query.trim(),
+        caseSensitive: options.caseSensitive,
+        wholeWord: options.wholeWord,
+      });
+      view.dispatch({ effects: setSearchQuery.of(searchQuery) });
+      const matches = collectMatches(view, searchQuery);
+      if (matches.length === 0) {
+        return { total: 0, current: 0 };
+      }
+      const current = ((currentIndex % matches.length) + matches.length) % matches.length;
+      const match = matches[current];
+      view.dispatch({
+        selection: { anchor: match.from, head: match.to },
+        effects: EditorView.scrollIntoView(match.from, { y: "center" }),
+      });
+      return { total: matches.length, current: current + 1 };
+    },
+    clearFind() {
+      const view = viewRef.current;
+      if (!view) {
+        return;
+      }
+      view.dispatch({
+        effects: setSearchQuery.of(new SearchQuery({ search: "" })),
+      });
+    },
+    collectFindMarks() {
+      const view = viewRef.current;
+      if (!view) {
+        return [];
+      }
+      const matches = collectMatches(view, getSearchQuery(view.state));
+      const height = Math.max(1, view.scrollDOM.scrollHeight);
+      const selected = view.state.selection.main;
+      return matches.map((match) => {
+        const line = view.state.doc.lineAt(match.from);
+        const block = view.lineBlockAt(line.from);
+        return {
+          ratio: Math.min(1, Math.max(0, block.top / height)),
+          current: match.from === selected.from && match.to === selected.to,
+        };
+      });
+    },
   }));
 
   useEffect(() => {
@@ -109,7 +205,11 @@ export const SourceView = forwardRef<SourceViewHandle, SourceViewProps>(function
       state: EditorState.create({
         doc: content,
         extensions: [
+          lineNumbers(),
           markdown(),
+          search({
+            createPanel: () => ({ dom: document.createElement("div") }),
+          }),
           themeCompartment.current.of(editorTheme(theme)),
           EditorView.editable.of(false),
           EditorState.readOnly.of(true),
@@ -118,7 +218,10 @@ export const SourceView = forwardRef<SourceViewHandle, SourceViewProps>(function
       }),
     });
     viewRef.current = view;
+    const onScrollDom = () => onScrollRef.current?.();
+    view.scrollDOM.addEventListener("scroll", onScrollDom, { passive: true });
     return () => {
+      view.scrollDOM.removeEventListener("scroll", onScrollDom);
       view.destroy();
       viewRef.current = null;
     };

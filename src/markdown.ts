@@ -41,7 +41,9 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
     const source = md.utils.escapeHtml(tokens[idx].content);
     return `<div class="diagram diagram-placeholder" data-diagram-type="${type}"><div class="diagram-pending"></div><pre class="diagram-source">${source}</pre></div>\n`;
   }
-  return defaultFence(tokens, idx, options, env, self);
+  const rendered = defaultFence(tokens, idx, options, env, self);
+  const label = md.utils.escapeHtml(lang || "text");
+  return `<div class="code-block"><div class="code-meta"><span>${label}</span><button type="button" data-copy></button></div>${rendered}</div>\n`;
 };
 
 const defaultTableOpen =

@@ -35,8 +35,12 @@ export function watchMarkdown(path: string, related: string[] = []) {
   return invoke<void>("watch_markdown", { path, related });
 }
 
-export function unwatchMarkdown() {
-  return invoke<void>("unwatch_markdown");
+export async function unwatchMarkdown() {
+  try {
+    await invoke<void>("unwatch_markdown");
+  } catch {
+    // Ignore missing native bridge during browser preview or shutdown.
+  }
 }
 
 export function listMarkdownSiblings(path: string) {
@@ -53,4 +57,8 @@ export function saveSettings(settings: Settings) {
 
 export function getStartupFile() {
   return invoke<string | null>("get_startup_file");
+}
+
+export function pathsExist(paths: string[]) {
+  return invoke<boolean[]>("paths_exist", { paths });
 }

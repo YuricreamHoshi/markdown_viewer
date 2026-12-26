@@ -25,6 +25,7 @@ pub fn run() {
             commands::list_markdown_siblings,
             commands::load_settings,
             commands::save_settings,
+            commands::paths_exist,
             commands::get_startup_file
         ])
         .run(tauri::generate_context!())
