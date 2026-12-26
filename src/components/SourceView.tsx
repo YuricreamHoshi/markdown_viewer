@@ -22,7 +22,7 @@ export interface SourceViewHandle {
   getScrollTop: () => number;
   getLineKey: (line: number) => string | null;
   getLineOffset: () => number;
-  restoreLine: (position: ReadingPosition, headingLine: number | undefined, isPending: () => boolean) => void;
+  restoreLine: (position: ReadingPosition, headingLine: number | undefined, isPending: () => boolean, done: () => void) => void;
   getScrollProgress: () => number;
   getSelectedText: () => string;
   applyFind: (query: string, currentIndex: number, options: FindOptions) => FindResult;
@@ -111,6 +111,7 @@ export const SourceView = forwardRef<SourceViewHandle, SourceViewProps>(function
 ) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const pendingRestore = useRef<(() => boolean) | null>(null);
   const themeCompartment = useRef(new Compartment());
   const onScrollRef = useRef(onScroll);
   onScrollRef.current = onScroll;
@@ -149,24 +150,31 @@ export const SourceView = forwardRef<SourceViewHandle, SourceViewProps>(function
       const top = view.scrollDOM.scrollTop - view.documentPadding.top;
       return Math.max(0, top - view.lineBlockAtHeight(Math.max(0, top + 0.5)).top);
     },
-    restoreLine(position, headingLine, isPending) {
+    restoreLine(position, headingLine, isPending, done) {
       const view = viewRef.current;
       if (!view) return;
       const doc = view.state.doc;
       const safeLine = locateSourceLine(position, doc.lines, (line) => doc.line(line).text, headingLine);
       if (safeLine === 1 && (position.mode !== "source" || position.scrollTop === 0)) {
+        pendingRestore.current = null;
         view.scrollDOM.scrollTop = 0;
+        done();
         return;
       }
       const offset = position.mode === "source" ? position.blockOffset : 0;
       const { from } = doc.line(safeLine);
       // Let CodeMirror bring the line into its virtual viewport before
       // applying the offset. It adjusts its own scroll anchor during measure.
+      pendingRestore.current = isPending;
       view.dispatch({ effects: EditorView.scrollIntoView(from, { y: "start", yMargin: 0 }) });
       requestAnimationFrame(() => {
+        if (pendingRestore.current !== isPending) return;
+        pendingRestore.current = null;
         if (!isPending() || viewRef.current !== view || view.state.doc !== doc) return;
         const block = view.lineBlockAt(from);
         view.scrollDOM.scrollTop = block.top + view.documentPadding.top + Math.min(offset, block.height - 1);
+        done();
+        onScrollRef.current?.();
       });
     },
     getScrollProgress() {
@@ -262,6 +270,7 @@ export const SourceView = forwardRef<SourceViewHandle, SourceViewProps>(function
     view.scrollDOM.addEventListener("scroll", onScrollDom, { passive: true });
     return () => {
       view.scrollDOM.removeEventListener("scroll", onScrollDom);
+      pendingRestore.current = null;
       view.destroy();
       viewRef.current = null;
     };

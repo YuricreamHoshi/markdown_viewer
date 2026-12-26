@@ -34,6 +34,18 @@ pnpm build
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
+### 桌面关窗与重启验收
+
+在项目根目录运行 `pnpm dev`，已启动本项目的 Vite 服务时可直接复用。在另一终端执行以下命令。
+
+```bash
+cargo run --manifest-path src-tauri/Cargo.toml --example desktop_session
+```
+
+该测试使用独立的开发配置和临时文档。测试窗口会自动关闭并重启，请等到终端输出 `Desktop session test passed`。测试会对照关窗前的界面、退出后的配置文件与重启后的界面，核对重复标签、阅读位置、跨文档历史、重开标签、字号、主题、侧栏和窗口位置。Windows 下还会锁住测试配置，验证写入及读取失败时的重试和最大化窗口恢复。成功后自动清理测试目录。
+
+### 隔离开发会话
+
 需要隔离测试会话，或 Windows 下 WebView2 报 `0x800700AA` 时，可在项目根目录打开单独的 PowerShell 窗口运行以下命令。开发进度和 WebView2 缓存会保存在 `src-tauri/target` 下，清理构建目录会一并清除这些测试数据。
 
 ```powershell

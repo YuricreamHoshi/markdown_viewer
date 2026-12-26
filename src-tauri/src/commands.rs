@@ -199,7 +199,7 @@ pub fn unwatch_markdown(state: State<WatchState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn load_settings(app: AppHandle) -> Settings {
+pub fn load_settings(app: AppHandle) -> Result<Settings, String> {
     settings::load(&app)
 }
 

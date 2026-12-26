@@ -113,13 +113,17 @@ impl Default for Settings {
     }
 }
 
-pub fn load(app: &AppHandle) -> Settings {
-    let Ok(path) = settings_path(app) else {
-        return Settings::default();
-    };
-    match fs::read_to_string(&path) {
+pub fn load(app: &AppHandle) -> Result<Settings, String> {
+    load_file(&settings_path(app)?)
+}
+
+fn load_file(path: &Path) -> Result<Settings, String> {
+    // Only a missing file means first launch. Keep the last snapshot intact
+    // when the disk is unavailable or the file cannot be parsed.
+    match fs::read_to_string(path) {
         Ok(raw) => migrate_and_parse(&raw),
-        Err(_) => Settings::default(),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(err) => Err(format!("无法读取设置: {err}")),
     }
 }
 
@@ -154,10 +158,10 @@ fn write_settings(path: &Path, raw: &[u8]) -> io::Result<()> {
     result
 }
 
-pub fn migrate_and_parse(raw: &str) -> Settings {
-    let Ok(Value::Object(mut object)) = serde_json::from_str(raw) else {
-        return Settings::default();
-    };
+fn migrate_and_parse(raw: &str) -> Result<Settings, String> {
+    let mut object: serde_json::Map<String, Value> =
+        serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .map_err(|err| format!("设置文件格式错误: {err}"))?;
     if let Some(zoom) = object.remove("zoom") {
         object.entry("fontScale").or_insert(zoom);
     }
@@ -176,7 +180,7 @@ pub fn migrate_and_parse(raw: &str) -> Settings {
             serde_json::from_value(Value::Object(object)).unwrap_or_default()
         });
     settings.session = session.or_else(|| Some(legacy_session(&settings)));
-    settings
+    Ok(settings)
 }
 
 fn parse_session(mut raw: Value) -> Option<SessionState> {
@@ -293,8 +297,23 @@ fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{migrate_and_parse, write_settings};
+    use super::{load_file, migrate_and_parse, write_settings};
     use std::fs;
+
+    #[test]
+    fn distinguishes_unreadable_or_invalid_settings_from_a_new_profile() {
+        let exe = std::env::current_exe().unwrap();
+        assert!(load_file(exe.parent().unwrap()).is_err());
+        assert!(load_file(&exe.with_extension("missing.json")).is_ok());
+        assert!(migrate_and_parse("{").is_err());
+        assert!(migrate_and_parse("null").is_err());
+        assert_eq!(
+            migrate_and_parse("\u{feff}{\"theme\":\"dark\"}")
+                .unwrap()
+                .theme,
+            "dark"
+        );
+    }
 
     #[test]
     fn isolates_broken_tabs_and_preferences() {
@@ -309,6 +328,7 @@ mod tests {
             "closedTabs":[null,{"id":"c","path":"c.md"}]}
         }"#,
         );
+        let settings = settings.unwrap();
         assert_eq!(settings.theme, "dark");
         assert_eq!(settings.font_scale, 1.2);
         assert!(settings.window.is_none());
@@ -322,13 +342,17 @@ mod tests {
 
     #[test]
     fn last_file_only_is_legacy_but_a_closed_session_stays_empty() {
-        let legacy = migrate_and_parse(r#"{"lastFile":"a.md"}"#).session.unwrap();
+        let legacy = migrate_and_parse(r#"{"lastFile":"a.md"}"#)
+            .unwrap()
+            .session
+            .unwrap();
         assert_eq!(legacy.tabs[0].path, "a.md");
         let closed = migrate_and_parse(
             r#"{
             "lastFile":"a.md","session":{"tabs":[],"closedTabs":[{"id":"a","path":"a.md"}]}
         }"#,
         )
+        .unwrap()
         .session
         .unwrap();
         assert!(closed.tabs.is_empty());
@@ -352,10 +376,12 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let path = dir.join("settings.json");
         write_settings(&path, br#"{"zoom":1.1}"#).unwrap();
-        let mut next = migrate_and_parse(r#"{"openTabs":["a.md","a.md"],"viewMode":"source"}"#);
+        let mut next =
+            migrate_and_parse(r#"{"openTabs":["a.md","a.md"],"viewMode":"source"}"#).unwrap();
         next.session.as_mut().unwrap().tabs[1].heading = Some("安装步骤".into());
         write_settings(&path, &serde_json::to_vec(&next).unwrap()).unwrap();
         let session = migrate_and_parse(&fs::read_to_string(&path).unwrap())
+            .unwrap()
             .session
             .unwrap();
         assert_eq!(session.tabs.len(), 2);
@@ -377,6 +403,7 @@ mod tests {
                 "openTabs": ["H:/docs/a.md", "H:/docs/b.md"]
             }"#,
         );
+        let settings = settings.unwrap();
         assert!((settings.font_scale - 0.8).abs() < f64::EPSILON);
         let session = settings.session.expect("session");
         assert_eq!(session.tabs.len(), 2);
@@ -402,7 +429,7 @@ mod tests {
                 }
             }"#,
         );
-        let session = settings.session.expect("session");
+        let session = settings.unwrap().session.expect("session");
         assert_eq!(session.tabs.len(), 2);
         assert_eq!(session.active_tab_id.as_deref(), Some("b"));
     }
@@ -423,7 +450,7 @@ mod tests {
                 }
             }"#,
         );
-        let session = settings.session.expect("session");
+        let session = settings.unwrap().session.expect("session");
         assert_eq!(session.tabs.len(), 2);
         assert_eq!(session.tabs[0].id, "a1");
         assert_eq!(session.tabs[1].view_mode, "source");

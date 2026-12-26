@@ -66,6 +66,7 @@ import {
 import { isTypingTarget, shortcutHint } from "./shortcuts";
 import { formatClock, formatReadingStats, readingStats } from "./stats";
 import { enhanceTables, tableText } from "./tables";
+import { createWindowCloser, createWindowSaver } from "./windowSession";
 import type {
   FindMark,
   LanguagePreference,
@@ -150,7 +151,11 @@ export default function App() {
   const previewRef = useRef<HTMLDivElement | null>(null);
   const sourceRef = useRef<SourceViewHandle | null>(null);
   const outlineRef = useRef<HTMLElement | null>(null);
-  const pendingViewRef = useRef<{ hash?: string | null; position?: ReadingPosition } | null>(null);
+  const pendingViewRef = useRef<{
+    hash?: string | null;
+    position?: ReadingPosition;
+    sourceReady?: boolean;
+  } | null>(null);
   const enhanceGenerationRef = useRef(0);
   const navigation = useRef(createNavigation()).current;
   const documentEpochRef = useRef(0);
@@ -160,6 +165,7 @@ export default function App() {
   const writeQueue = useRef(Promise.resolve(true));
   const nativeQueue = useRef(Promise.resolve());
   const initialRestore = useRef(Promise.resolve());
+  const retryRestore = useRef<() => Promise<void>>(async () => {});
   const closingRef = useRef(false);
   const resizeTimerRef = useRef<number | null>(null);
   const lastPositionRef = useRef<ReadingPosition | null>(null);
@@ -304,8 +310,8 @@ export default function App() {
   );
 
   const persist = useCallback(
-    function save(next: Settings): Promise<boolean> {
-      if (!sessionReadyRef.current) return Promise.resolve(false);
+    function save(next: Settings, exiting = false): Promise<boolean> {
+      if (!sessionReadyRef.current || (closingRef.current && !exiting)) return Promise.resolve(false);
       setSettings(next);
       settingsRef.current = next;
       // Window events, preferences and reading progress share one settings file.
@@ -404,7 +410,7 @@ export default function App() {
     if (!current || current.id !== displayedTabRef.current || current.loadError) return fallback;
     if (mode === "source") {
       const view = sourceRef.current;
-      if (!view) return fallback;
+      if (!view || (pendingViewRef.current && !pendingViewRef.current.sourceReady)) return fallback;
       const line = view.getTopLine();
       return {
         mode,
@@ -425,6 +431,9 @@ export default function App() {
   const rememberActivePosition = useCallback(() => {
     const id = activeTabIdRef.current;
     if (!id || displayedTabRef.current !== id) return;
+    // During CodeMirror's first layout the scroller is still at line 1.
+    // Closing now must keep the tab's last committed line and offset.
+    if (viewModeRef.current === "source" && pendingViewRef.current && !pendingViewRef.current.sourceReady) return;
     const position = capturePosition();
     lastPositionRef.current = position;
     // The selected section can differ from the top paragraph near the end of a page.
@@ -446,8 +455,10 @@ export default function App() {
     if (viewModeRef.current === "source") {
       const position = pending.position ?? emptyPosition("source");
       const headingLine = outlineRefState.current.find((item) => item.id === position.headingId)?.line;
-      sourceRef.current?.restoreLine(position, headingLine, () =>
-        pendingViewRef.current === pending && !userScrolledRef.current);
+      pending.sourceReady = false;
+      sourceRef.current?.restoreLine(position, headingLine,
+        () => pendingViewRef.current === pending && !userScrolledRef.current,
+        () => { pending.sourceReady = true; });
       return;
     }
     const root = previewRef.current;
@@ -631,7 +642,7 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    initialRestore.current = (async () => {
+    const restore = async () => {
       try {
         const loaded = migrateSettings(await loadSettings());
         if (cancelled) {
@@ -666,6 +677,7 @@ export default function App() {
         setReady(true);
 
         sessionReadyRef.current = true;
+        setToasts((prev) => prev.filter((toast) => toast.key !== "restore-failed"));
         if (selected) {
           void activateTab(selected, { restore: true });
         } else {
@@ -675,10 +687,20 @@ export default function App() {
       } catch {
         if (!cancelled) {
           setReady(true);
-          pushToast("error", t(language, "openFailed"));
+          pushToast("error", t(language, "restoreFailed"), [
+            { label: t(language, "retryLoad"), onClick: () => void retryRestore.current() },
+          ], "restore-failed");
         }
       }
-    })();
+    };
+    retryRestore.current = () => {
+      if (sessionReadyRef.current || closingRef.current) return initialRestore.current;
+      initialRestore.current = initialRestore.current.then(() => {
+        if (!sessionReadyRef.current && !cancelled) return restore();
+      });
+      return initialRestore.current;
+    };
+    initialRestore.current = restore();
     return () => {
       cancelled = true;
       navigation.begin();
@@ -968,27 +990,23 @@ export default function App() {
     scheduleSave();
   };
 
-  const persistWindow = useCallback(async (exiting = false) => {
+  const persistWindow = useMemo(() => createWindowSaver(async () => {
     const win = appWindow();
-    if (!win || !sessionReadyRef.current) return false;
-    let state = settingsRef.current.window;
-    try {
-      const [maximized, factor] = await Promise.all([win.isMaximized(), win.scaleFactor()]);
-      if (maximized) {
-        state = { ...(state ?? { width: 1200, height: 800 }), maximized: true };
-      } else if (!(await win.isMinimized())) {
-        const [size, position] = await Promise.all([win.innerSize(), win.outerPosition()]);
-        state = {
-          width: size.width / factor, height: size.height / factor,
-          x: position.x / factor, y: position.y / factor, maximized: false,
-        };
-      }
-    } catch {
-      // Window bounds may be unavailable during shutdown. Still save the session.
+    if (!win || !sessionReadyRef.current) return null;
+    const [maximized, factor] = await Promise.all([win.isMaximized(), win.scaleFactor()]);
+    if (maximized) {
+      return { ...(settingsRef.current.window ?? { width: 1200, height: 800 }), maximized: true };
     }
-    if (!exiting && closingRef.current) return false;
-    return persist({ ...snapshotSession(), window: state });
-  }, [persist, snapshotSession]);
+    if (await win.isMinimized()) return null;
+    const [size, position] = await Promise.all([win.innerSize(), win.outerPosition()]);
+    return {
+      width: size.width / factor, height: size.height / factor,
+      x: position.x / factor, y: position.y / factor, maximized: false,
+    };
+  }, (bounds, exiting) => {
+    if (exiting) rememberActivePosition();
+    return persist({ ...snapshotSession(), window: bounds ?? settingsRef.current.window }, exiting);
+  }), [persist, rememberActivePosition, snapshotSession]);
 
   const pickFile = async () => {
     const selected = await open({
@@ -1336,29 +1354,37 @@ export default function App() {
     const scheduleWindow = () => {
       if (!sessionReadyRef.current || closingRef.current) return;
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
-      resizeTimerRef.current = window.setTimeout(() => void persistWindow(), 300);
+      resizeTimerRef.current = window.setTimeout(() => {
+        if (!closingRef.current) void persistWindow();
+      }, 300);
     };
     const unlistenResize = win.onResized(scheduleWindow);
     const unlistenMove = win.onMoved(scheduleWindow);
-    const closeWindow = async () => {
-      if (closingRef.current) return;
-      closingRef.current = true;
+    const closeWindow = createWindowCloser(closingRef, async () => {
       await initialRestore.current;
+      if (!sessionReadyRef.current) return false;
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
-      rememberActivePosition();
-      if (await persistWindow(true)) {
-        await win.destroy();
+      return persistWindow(true);
+    }, () => win.destroy(), (stage, error) => {
+      const locale = resolveLanguage(settingsRef.current.language);
+      if (stage === "destroy") {
+        pushToast("error", String(error), [
+          { label: t(locale, "close"), onClick: () => void closeWindow() },
+        ], "destroy-failed");
         return;
       }
-      closingRef.current = false;
-      const locale = resolveLanguage(settingsRef.current.language);
-      setToasts((prev) => prev.filter((toast) => toast.key !== "save-failed"));
-      pushToast("error", t(locale, "saveFailed"), [
-        { label: t(locale, "retrySave"), onClick: () => void closeWindow() },
-        { label: t(locale, "exitWithoutSaving"), onClick: () => void win.destroy() },
+      const loaded = sessionReadyRef.current;
+      setToasts((prev) => prev.filter((toast) =>
+        toast.key !== "save-failed" && toast.key !== "restore-failed"));
+      pushToast("error", t(locale, loaded ? "saveFailed" : "restoreFailed"), [
+        { label: t(locale, loaded ? "retrySave" : "retryLoad"), onClick: async () => {
+          if (!loaded) await retryRestore.current();
+          await closeWindow();
+        } },
+        { label: t(locale, "exitWithoutSaving"), onClick: () => void closeWindow(true) },
       ], "exit-failed");
-    };
+    });
     const unlistenClose = win.onCloseRequested((event) => {
       event.preventDefault();
       void closeWindow();
@@ -1371,7 +1397,7 @@ export default function App() {
       void unlistenClose.then((unlisten) => unlisten());
       nativeQueue.current = nativeQueue.current.then(unwatchMarkdown);
     };
-  }, [persistWindow, pushToast, rememberActivePosition]);
+  }, [persistWindow, pushToast]);
 
   useEffect(() => {
     if (!findOpen) {
@@ -1392,6 +1418,7 @@ export default function App() {
 
   const updateProgressAndSpy = useCallback(() => {
     if (viewModeRef.current === "source") {
+      if (pendingViewRef.current && !pendingViewRef.current.sourceReady) return;
       setProgress(sourceRef.current?.getScrollProgress() ?? 0);
       if (!outlineLockRef.current) {
         const line = sourceRef.current?.getTopLine() ?? 1;
