@@ -192,7 +192,6 @@ export default function App() {
   const [findIndex, setFindIndex] = useState(0);
   const [findStats, setFindStats] = useState({ current: 0, total: 0 });
   const [findMarks, setFindMarks] = useState<FindMark[]>([]);
-  const [previewEpoch, setPreviewEpoch] = useState(0);
   const [siblings, setSiblings] = useState<SiblingFile[]>([]);
   const [activeOutlineId, setOutlineSelection] = useState<string | null>(null);
   const activeOutlineIdRef = useRef<string | null>(null);
@@ -564,6 +563,7 @@ export default function App() {
     userScrolledRef.current = false;
     pendingViewRef.current = { hash, position };
     lastPositionRef.current = position;
+    const previousPath = pathRef.current;
     pathRef.current = file.path;
     setPath(file.path);
     setContent(file.content);
@@ -574,8 +574,9 @@ export default function App() {
     setOutline(rendered.outline);
     setActiveOutlineId(null);
     setLightbox(null);
-    setPreviewEpoch((value) => value + 1);
-    setSiblings([]);
+    if (!previousPath || !samePath(dirName(previousPath), dirName(file.path))) {
+      setSiblings([]);
+    }
     if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
     const current = ++documentEpochRef.current;
     void refreshSiblings(file.path, () => current === documentEpochRef.current && tab.id === activeTabIdRef.current);
@@ -818,7 +819,7 @@ export default function App() {
     if (!path || loadError || loadingTabRef.current || activeTabId !== activeTabIdRef.current) return;
     displayedTabRef.current = activeTabId;
     restorePendingView();
-  }, [path, activeTabId, loadError, previewEpoch, viewMode, restorePendingView]);
+  }, [path, html, activeTabId, loadError, viewMode, restorePendingView]);
 
   useEffect(() => {
     if (!ready || !path || viewMode !== "preview" || !html) {
@@ -867,7 +868,7 @@ export default function App() {
       cancelled = true;
       enhanceGenerationRef.current++;
     };
-  }, [ready, previewEpoch, html, path, viewMode, language, theme, runFind, pushToast, restorePendingView]);
+  }, [ready, html, path, viewMode, language, theme, runFind, pushToast, restorePendingView]);
 
   useEffect(() => {
     if (!path || loadError) return;
@@ -880,7 +881,7 @@ export default function App() {
       rememberActivePosition();
     });
     return () => cancelAnimationFrame(frame);
-  }, [previewEpoch, path, loadError, viewMode, settings.fontScale, settings.readingWidth, settings.lineSpacing,
+  }, [html, path, loadError, viewMode, settings.fontScale, settings.readingWidth, settings.lineSpacing,
       restorePendingView, rememberActivePosition]);
 
   const reloadCurrent = useCallback(async (manual: boolean) => {
@@ -1414,7 +1415,7 @@ export default function App() {
       return;
     }
     runFind(0);
-  }, [findOpen, findQuery, previewEpoch, viewMode, settings.findCaseSensitive, settings.findWholeWord, runFind]);
+  }, [findOpen, findQuery, html, path, viewMode, settings.findCaseSensitive, settings.findWholeWord, runFind]);
 
   const rememberActivePositionRef = useRef(rememberActivePosition);
   rememberActivePositionRef.current = rememberActivePosition;
@@ -1499,7 +1500,7 @@ export default function App() {
       root.removeEventListener("wheel", markUserScroll);
       root.removeEventListener("pointerdown", markUserScroll);
     };
-  }, [outline, previewEpoch, viewMode, html, updateProgressAndSpy, restorePendingView]);
+  }, [outline, viewMode, html, updateProgressAndSpy, restorePendingView]);
 
   useEffect(() => {
     if (!activeOutlineId) {
@@ -2169,10 +2170,9 @@ export default function App() {
               </div>
             </div>
           ) : viewMode === "source" ? (
-            <SourceView key={previewEpoch} ref={sourceRef} content={content} theme={theme} onScroll={updateProgressAndSpy} />
+            <SourceView ref={sourceRef} content={content} theme={theme} onScroll={updateProgressAndSpy} />
           ) : (
             <div
-              key={previewEpoch}
               ref={previewRef}
               className={`preview markdown-body ${settings.invertFigures ? "invert-figures" : ""}`}
               onClick={(event) => void onPreviewClick(event)}
