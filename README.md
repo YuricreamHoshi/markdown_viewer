@@ -1,8 +1,184 @@
 # Markdown Viewer
 
+**English** · [简体中文](#简体中文)
+
+Markdown Viewer is a read-only desktop app for local Markdown files. Open the same manual in two tabs to keep an API reference and a code example at hand. Follow a link, go back to the paragraph you left, and pick up where you stopped the next time you launch the app.
+
+[Download installers](https://github.com/YuricreamHoshi/markdown_viewer/releases) · [Quick start](#quick-start) · [Reading and navigation](#reading-and-navigation) · [Keyboard shortcuts](#keyboard-shortcuts) · [Testing](#testing) · [Desktop builds](#desktop-builds) · [Releases](#publishing-with-github-actions)
+
+## Quick start
+
+To run the app from source, open a POSIX shell (`sh`) in the repository root. On Windows, you can use Git Bash.
+
+- **Node.js and pnpm**. This project uses Vite 8, which requires Node.js `^20.19.0 || >=22.12.0`.
+- **Rust and Cargo**. Use a stable toolchain that supports the Rust 2024 edition. Install the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. On Windows, these include the MSVC C++ build tools and WebView2.
+- **Java and Graphviz**. Only [PlantUML diagrams](#rendering-plantuml-diagrams) need these tools. You can read Markdown and view Mermaid diagrams without them.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm tauri dev -- --
+```
+
+Press `Ctrl+O` to choose a file, or drag a `.md` or `.markdown` file into the window. The reader accepts UTF-8 with or without a byte order mark and falls back to GBK if the file contains invalid UTF-8.
+
+To open a specific document at startup, pass its absolute path after the second `--`. This keeps the path valid when the launcher changes directories.
+
+```sh
+pnpm tauri dev -- -- "$PWD/samples/index.md"
+```
+
+To try tab restoration, open the [sample index](samples/index.md). Follow **基础语法** (Basic syntax), then press `Alt+←` to return. Hold `Ctrl` and click **图表示例** (Diagrams). Scroll each tab to a different spot, close the window, and restart without a file argument. Both tabs should reopen at their own reading positions.
+
+## Reading and navigation
+
+| Action | What happens |
+| --- | --- |
+| Follow a Markdown link | The document opens in the current tab at the linked heading, if specified. Go back to return to your previous position. |
+| `Ctrl`-click or middle-click a document link or a file in the sidebar | A new tab opens. Each tab keeps its own position, preview or source view, and navigation history, even for the same file. |
+| Use the file dialog, open a recent file, or drop a file into the window | The current tab opens the file at the top. To resume an existing tab, switch to it directly. |
+| Start without a file argument | The reader restores tab order, the active tab, reading positions, history, sidebars, and window state. |
+| Start with a file path | The reader selects the most recently used tab with that full path. If none matches, it opens a new tab. |
+
+In a wide window, the file list on the left shows Markdown files in the current directory. The outline on the right lists the document’s headings. In a narrow window, switch between files and headings in the left sidebar. Use `Aa` in the toolbar to adjust the text layout.
+
+Press `Ctrl+P` to search for a file. Select a result with the arrow keys, then press `Enter` to open it in the current tab or `Ctrl+Enter` to open it in a new tab. Saving the current file in another editor refreshes the reader automatically. Press `F5` to refresh manually.
+
+### Reading technical documents
+
+- **Code**. View highlighted code with line numbers, fold long blocks, wrap lines, and copy the original text. Switch to source view to read the full Markdown.
+- **Tables**. Scroll wide tables horizontally. Long tables keep the header visible, and parameter tables pin the first column. Copy a table directly into a spreadsheet.
+- **Images and diagrams**. Zoom and pan to inspect details. If a Mermaid or PlantUML diagram fails to render, you can inspect the source and retry.
+
+The [reading lab](samples/reading-lab.md) includes long code blocks, wide tables, and diagrams. The final image is missing on purpose so you can check that the following sections remain readable.
+
+### Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+O` / `Ctrl+P` | Open a file / search recent files and files in the current directory |
+| `Ctrl+Shift+O` | Find and jump to a heading |
+| `Alt+←` / `Alt+→` | Go back / forward in the current tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Select the next / previous tab |
+| `Ctrl+W` / `Ctrl+Shift+T` | Close the current tab / reopen the last closed tab |
+| `Ctrl+\` | Switch between preview and source |
+| `Ctrl+F`, `F3` / `Shift+F3` | Search the document, then go to the next / previous match |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Increase / decrease / reset the font size |
+| `F1` | Show all shortcuts |
+
+## Development and builds
+
+The React and TypeScript frontend lives in [src/](src/) and uses Vite. The Rust backend in [src-tauri/src/](src-tauri/src/) handles file access, file watching, session storage, and PlantUML rendering.
+
+`pnpm tauri dev -- --` runs [ensure-dev.mjs](scripts/ensure-dev.mjs) to start or reuse a local server on port `1420`. If the window shows another project, check which process owns that port. Use `pnpm dev` to run Vite alone and the Tauri desktop app to test native file and window operations.
+
+### Rendering PlantUML diagrams
+
+The repository includes [plantuml.jar](src-tauri/resources/plantuml.jar). On Windows, you can install Graphviz with `winget install --id Graphviz.Graphviz --exact`. After installing Java and Graphviz, open a new terminal and check both tools.
+
+```sh
+java -version
+dot -V
+```
+
+If the commands are outside your `PATH`, set `JAVA_HOME` to the Java installation directory and `GRAPHVIZ_DOT` to the `dot` executable. On Windows, the reader also checks the default Graphviz installation directories. Restart the app after changing the environment and open the [diagram samples](samples/diagrams.md) to verify rendering.
+
+### Testing
+
+Run the frontend tests, Rust tests, and frontend production build from the repository root. The build checks TypeScript types and writes the output to `dist/`.
+
+```sh
+pnpm test
+cargo test --manifest-path src-tauri/Cargo.toml
+pnpm build
+```
+
+### Testing session restoration
+
+This test needs a graphical desktop. Start Vite in one terminal, or reuse the server if it is already running for this project.
+
+```sh
+pnpm dev
+```
+
+In a second terminal, run the desktop test from the same repository root.
+
+```sh
+cargo run --manifest-path src-tauri/Cargo.toml --example desktop_session
+```
+
+The test creates temporary documents and a development session, then closes and restarts the app several times. It compares the UI before closing, the saved settings, and the restored UI. It checks independent tabs, scroll positions, navigation history across documents, reopening closed tabs, theme, font size, sidebars, and window placement.
+
+On Windows, the test also locks the settings file to exercise read and write retries and checks that a maximized window reopens maximized.
+
+The test prints `Desktop session test passed` on success and cleans up its temporary directory. If you started Vite just for this test, press `Ctrl+C` in the first terminal to stop it.
+
+### Using a separate development session
+
+To give debug builds a separate settings directory or troubleshoot WebView2 error `0x800700AA` on Windows, run the following commands from the repository root. The parentheses keep the environment changes inside a subshell.
+
+```sh
+(
+    set -e
+    dev_dir="$PWD/src-tauri/target/reader-dev"
+    mkdir -p "$dev_dir"
+    if command -v cygpath >/dev/null 2>&1; then
+        dev_dir=$(cygpath -m "$dev_dir")
+    fi
+    export MARKDOWN_VIEWER_DEV_DATA_DIR="$dev_dir/session"
+    export WEBVIEW2_USER_DATA_FOLDER="$dev_dir/webview"
+    export TMPDIR="$dev_dir" TEMP="$dev_dir" TMP="$dev_dir"
+    pnpm tauri dev -- --
+)
+```
+
+`MARKDOWN_VIEWER_DEV_DATA_DIR` takes an absolute path and applies only to debug builds. At startup, the reader also checks for fallback settings. If the default directory was previously unwritable, the reader may find a newer session there. Cleaning the build directory removes the session and cache under `src-tauri/target/reader-dev/`.
+
+### Desktop builds
+
+```sh
+pnpm tauri build
+```
+
+Tauri runs `pnpm build` before compiling and packaging the desktop app. By default, installers for the current platform appear in `src-tauri/target/release/bundle/`.
+
+### Publishing with GitHub Actions
+
+The [Desktop release workflow](https://github.com/YuricreamHoshi/markdown_viewer/actions/workflows/release.yml) tests and builds x64 installers for Windows and Linux in parallel. Select **Run workflow** to try a build without publishing a release. The resulting artifacts are available for seven days.
+
+Before publishing, make sure the commit you want to release is on `master`. Replace `v0.1.0` with your release version.
+
+```sh
+git switch master
+git pull --ff-only origin master
+tag=v0.1.0
+git tag -a "$tag" -m "Markdown Viewer $tag"
+git push origin "refs/tags/$tag"
+```
+
+- Push a tag such as `v1.2.3` or `1.2.3` for a stable release. A suffix such as `-rc.1` marks a prerelease. The workflow starts when you push the tag to GitHub.
+- The workflow takes the build version from the tag and leaves the version files in the repository unchanged. The Windows MSI uses the numeric part of the version internally.
+- Once both builds pass, the workflow publishes the Windows NSIS `.exe` and `.msi`, the Linux `.deb` and `.AppImage`, and a `SHA256SUMS` file to [GitHub Releases](https://github.com/YuricreamHoshi/markdown_viewer/releases). The installers are unsigned.
+- The publishing job uses the built-in `GITHUB_TOKEN` and needs `contents: write`. The build jobs have read-only repository access.
+
+## Saving and restoring sessions
+
+The reader stores tabs, file paths, reading positions, and preferences in `settings.json` in the application data directory. On Windows, the default path is `%APPDATA%\com.markdownviewer.app\settings.json`. If the default directory is unwritable, the app tries a fallback directory and checks it again at startup.
+
+- **A file is missing.** Put it back at its original path. The active tab will try to reload it automatically. Press `F5` to retry.
+- **Settings fail to load at startup.** Release any lock on the file or restore read access, then select **Reload**.
+- **The app cannot save progress on exit.** Keep the window open, resolve the file lock or permission issue, then select **Retry save**.
+
+See the [development plan and test results](docs/development-plan.md) for design details. You can open the [interactive preview](docs/interactive-preview.html) directly in a browser. Both resources are in Chinese.
+
+---
+
+## 简体中文
+
+[English](#markdown-viewer) · **简体中文**
+
 用于阅读本地技术文档的只读桌面应用。可以在同一份手册的两个标签里分别查看接口定义和调用示例，沿链接查阅其他文档，再回到离开时的段落。关闭窗口后，下次启动会恢复阅读现场。
 
-[下载安装包](https://github.com/YuricreamHoshi/markdown_viewer/releases) · [快速启动](#快速启动) · [阅读与续读](#阅读与续读) · [快捷键](#快捷键) · [验证](#验证) · [桌面打包](#桌面打包)
+[下载安装包](https://github.com/YuricreamHoshi/markdown_viewer/releases) · [快速启动](#快速启动) · [阅读与续读](#阅读与续读) · [快捷键](#快捷键) · [验证](#验证) · [桌面打包](#桌面打包) · [自动发布](#通过-github-actions-发布)
 
 ## 快速启动
 
@@ -165,3 +341,5 @@ git push origin "refs/tags/$tag"
 - **关窗时无法保存进度**时，保留窗口，解决文件占用或权限问题后点「重试保存」。
 
 更多设计细节见[开发方案与验收记录](docs/development-plan.md)。[交互预览](docs/interactive-preview.html)可直接用浏览器打开，无需启动开发服务。
+
+[返回英文版](#markdown-viewer)
