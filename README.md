@@ -1,60 +1,148 @@
 # Markdown Viewer
 
-本机只读 Markdown 阅读器。支持打开或拖入 `.md` 和 `.markdown` 文件，查看源码、代码块、表格、图片、Mermaid 与 PlantUML 图表。
+用于阅读本地技术文档的只读桌面应用。可以在同一份手册的两个标签里分别查看接口定义和调用示例，沿链接查阅其他文档，再回到离开时的段落。关闭窗口后，下次启动会恢复阅读现场。
 
-## 阅读与续读
+[快速启动](#快速启动) · [阅读与续读](#阅读与续读) · [快捷键](#快捷键) · [验证](#验证) · [桌面打包](#桌面打包)
 
-- 单击文档链接在当前标签打开。用 `Alt + ←` 和 `Alt + →` 往返，恢复离开时的位置。
-- 按住 `Ctrl` 单击或用鼠标中键打开独立标签，同一文件可以分别阅读不同章节。用 `Ctrl + \` 切换预览与源码，`Ctrl + Shift + T` 重开刚关闭的标签。
-- 启动时恢复标签、章节、模式与历史。从外部指定文件时，优先激活完整路径相同且最近读过的标签。从应用内主动打开文件则从文首开始。
-- 宽窗分别显示文件和大纲，窄窗在左栏切换。点 `Aa` 调整排版，按 `F1` 查看快捷键。
+## 快速启动
 
-[阅读实验室](samples/reading-lab.md) 包含长代码、宽表、图表和图片。最后一张图片故意缺失，用于检查缺图时后续章节能否正常显示。
+在仓库根目录使用 POSIX shell（`sh`）执行下列命令。Windows 可使用 Git Bash。开发环境需要满足以下条件。
 
-## 开发
+- **Node.js 与 pnpm**。项目使用 Vite 8，Node.js 版本需满足 `^20.19.0 || >=22.12.0`。
+- **Rust 与 Cargo**。使用支持 Rust 2024 edition 的稳定工具链，并准备好所在平台的 [Tauri 2 构建依赖](https://v2.tauri.app/start/prerequisites/)。Windows 需要 MSVC C++ 构建工具和 WebView2。
+- **Java 与 Graphviz** 仅用于 [PlantUML](#plantuml)。阅读普通 Markdown 和查看 Mermaid 图表可以跳过这两项。
 
-需要 Node.js、pnpm、Rust、Java，以及 Graphviz（PlantUML 渲染）。
-
-PlantUML 使用仓库内 `src-tauri/resources/plantuml.jar`。Graphviz 需安装到本机，Windows 可用：
-
-```bash
-winget install --id Graphviz.Graphviz --exact
-```
-
-```bash
-pnpm install
+```sh
+pnpm install --frozen-lockfile
 pnpm tauri dev -- --
 ```
 
+窗口打开后，按 `Ctrl+O` 选择文件，或将 `.md`、`.markdown` 文件拖入窗口。应用优先按 UTF-8 读取，支持 UTF-8 BOM，遇到无效的 UTF-8 时回退到 GBK。
+
+也可以在启动时指定文件。第二个 `--` 后的参数会传给阅读器，使用绝对路径可避免工作目录变化影响定位。
+
+```sh
+pnpm tauri dev -- -- "$PWD/samples/index.md"
+```
+
+第一次试用可以从[示例首页](samples/index.md)进入「基础语法」，按 `Alt+←` 回到首页，再按住 `Ctrl` 单击「图表示例」。两个标签可以分别滚动。关闭窗口后，运行不带文件参数的启动命令，检查两个标签的进度。
+
+## 阅读与续读
+
+| 操作 | 阅读器的行为 |
+| --- | --- |
+| 单击正文中的 Markdown 链接 | 在当前标签打开。链接带有章节锚点时跳到该章节，后退可回到原文位置。 |
+| 按住 `Ctrl` 单击或用中键点击文档链接、侧栏文件 | 新建独立标签。即使路径相同，阅读位置、预览或源码模式、前进后退历史也分别保存。 |
+| 通过打开对话框、最近文件或拖放打开文档 | 在当前标签从文首开始。要继续原有进度，直接切回对应标签。 |
+| 不带文件参数启动 | 恢复上次的标签顺序、活动标签、阅读位置、浏览历史、侧栏和窗口状态。 |
+| 启动时传入文件路径 | 若上次会话中有多个完整路径相同的标签，激活最近阅读的一个。找不到匹配标签时新建标签。 |
+
+宽窗口左侧列出当前目录的 Markdown 文件，右侧显示标题大纲。窄窗口可在左栏切换文件和大纲。通过工具栏的 `Aa` 调整排版。
+
+按 `Ctrl+P` 搜索文件，用方向键选中结果，按 `Enter` 在当前标签打开，按 `Ctrl+Enter` 在新标签打开。用其他编辑器保存当前文件后，阅读器会自动刷新，也可以按 `F5` 手动刷新。
+
+### 技术内容
+
+- **代码**支持语法高亮、行号、折叠、自动换行和复制原文。切换到只读源码视图可查看完整 Markdown。
+- **表格**可在正文内横向滚动，长表保留表头，参数表等会固定首列。复制表格后可直接粘贴到电子表格中。
+- **图片和图表**可放大、缩小和拖动查看。支持 Mermaid 和 PlantUML，渲染失败时可查看源码并重试。
+
+[阅读实验室](samples/reading-lab.md)把长代码、宽表和图表放在同一篇文档中。最后一张图片故意缺失，后面的章节应当仍可阅读。
+
+### 快捷键
+
+| 按键 | 操作 |
+| --- | --- |
+| `Ctrl+O` / `Ctrl+P` | 打开文件 / 从最近文件和同目录文件中快速查找 |
+| `Ctrl+Shift+O` | 搜索并跳转到标题 |
+| `Alt+←` / `Alt+→` | 在当前标签中后退 / 前进 |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切换到下一个 / 上一个标签 |
+| `Ctrl+W` / `Ctrl+Shift+T` | 关闭当前标签 / 重开刚关闭的标签 |
+| `Ctrl+\` | 切换预览和源码 |
+| `Ctrl+F`，`F3` / `Shift+F3` | 文内查找，跳到下一处 / 上一处匹配 |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 放大 / 缩小 / 重置字号 |
+| `F1` | 查看全部快捷键 |
+
+## 开发与构建
+
+界面使用 React、TypeScript 和 Vite，位于 [src/](src/)。Tauri 桌面端使用 Rust，文件读取、监听、会话保存和 PlantUML 调用位于 [src-tauri/src/](src-tauri/src/)。
+
+`pnpm tauri dev -- --` 会通过 [ensure-dev.mjs](scripts/ensure-dev.mjs) 启动或复用本机 `1420` 端口上的服务。若窗口显示了其他项目，请检查该端口是否已被占用。`pnpm dev` 单独启动 Vite，完整的本地文件和窗口操作需要在 Tauri 中验证。
+
+### PlantUML
+
+仓库已包含 [plantuml.jar](src-tauri/resources/plantuml.jar)。Windows 用户可用 `winget install --id Graphviz.Graphviz --exact` 安装 Graphviz。安装 Java 和 Graphviz 后，重新打开终端，检查两个程序是否可用。
+
+```sh
+java -version
+dot -V
+```
+
+如果命令不在 `PATH` 中，可以设置 `JAVA_HOME` 指向 Java 安装目录，设置 `GRAPHVIZ_DOT` 指向 `dot` 可执行文件。Windows 还会检查 Graphviz 的默认安装目录。更改环境变量后重新启动应用，打开[图表示例](samples/diagrams.md)检查渲染结果。
+
 ### 验证
 
-```bash
+在仓库根目录分别运行前端测试、Rust 测试和前端生产构建。`pnpm build` 包含 TypeScript 类型检查，构建结果写入 `dist/`。
+
+```sh
 pnpm test
-pnpm build
 cargo test --manifest-path src-tauri/Cargo.toml
+pnpm build
 ```
 
 ### 桌面关窗与重启验收
 
-在项目根目录运行 `pnpm dev`，已启动本项目的 Vite 服务时可直接复用。在另一终端执行以下命令。
+需要可显示原生窗口的桌面环境。在第一个终端启动 Vite，如果本项目的服务已经在运行，可以跳过这一步。
 
-```bash
+```sh
+pnpm dev
+```
+
+在第二个终端进入同一仓库根目录，运行桌面测试。
+
+```sh
 cargo run --manifest-path src-tauri/Cargo.toml --example desktop_session
 ```
 
-该测试使用独立的开发配置和临时文档。测试窗口会自动关闭并重启，请等到终端输出 `Desktop session test passed`。测试会对照关窗前的界面、退出后的配置文件与重启后的界面，核对重复标签、阅读位置、跨文档历史、重开标签、字号、主题、侧栏和窗口位置。Windows 下还会锁住测试配置，验证写入及读取失败时的重试和最大化窗口恢复。成功后自动清理测试目录。
+测试会创建临时文档和开发会话，自动关闭并重启多个进程。它会对照关窗前的界面、磁盘记录与重启后的界面，检查独立标签、滚动位置、跨文档历史、重开标签、主题、字号、侧栏和窗口位置。Windows 下还会模拟设置文件被锁定，验证读写重试和最大化状态恢复。
+
+看到 `Desktop session test passed` 即表示通过。测试成功后会清理临时目录。若第一个终端的 Vite 仅用于本次验收，可按 `Ctrl+C` 停止。
 
 ### 隔离开发会话
 
-需要隔离测试会话，或 Windows 下 WebView2 报 `0x800700AA` 时，可在项目根目录打开单独的 PowerShell 窗口运行以下命令。开发进度和 WebView2 缓存会保存在 `src-tauri/target` 下，清理构建目录会一并清除这些测试数据。
+要为调试版指定单独的设置目录，或排查 Windows WebView2 的 `0x800700AA` 错误，可在仓库根目录运行下面的命令。圆括号让环境变量只在子 shell 中生效。
 
-```powershell
-$devDir = (New-Item -ItemType Directory -Path .\src-tauri\target\reader-dev -Force).FullName
-$env:MARKDOWN_VIEWER_DEV_DATA_DIR = Join-Path $devDir 'session'
-$env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $devDir 'webview'
-$env:TEMP = $devDir
-$env:TMP = $devDir
-pnpm tauri dev -- --
+```sh
+(
+    set -e
+    dev_dir="$PWD/src-tauri/target/reader-dev"
+    mkdir -p "$dev_dir"
+    if command -v cygpath >/dev/null 2>&1; then
+        dev_dir=$(cygpath -m "$dev_dir")
+    fi
+    export MARKDOWN_VIEWER_DEV_DATA_DIR="$dev_dir/session"
+    export WEBVIEW2_USER_DATA_FOLDER="$dev_dir/webview"
+    export TMPDIR="$dev_dir" TEMP="$dev_dir" TMP="$dev_dir"
+    pnpm tauri dev -- --
+)
 ```
 
-`MARKDOWN_VIEWER_DEV_DATA_DIR` 仅在调试构建中生效。关闭这个 PowerShell 窗口后，其他终端仍使用默认路径。详见[开发方案与验收清单](docs/development-plan.md)和[独立交互预览](docs/interactive-preview.html)。
+`MARKDOWN_VIEWER_DEV_DATA_DIR` 仅在调试构建中生效，必须是绝对路径。应用启动时也会检查已有的备用记录。如果此前遇到过设置目录不可写的情况，可能会读到较新的备用会话。上例中的会话和缓存位于 `src-tauri/target/reader-dev/`，清理构建目录时会一并删除。
+
+### 桌面打包
+
+```sh
+pnpm tauri build
+```
+
+Tauri 会先运行 `pnpm build`，再编译桌面应用并打包。默认情况下，当前平台的安装包位于 `src-tauri/target/release/bundle/`。
+
+## 会话保存与恢复
+
+阅读器将标签、文件路径、进度和偏好保存在应用数据目录的 `settings.json` 中。Windows 默认位置为 `%APPDATA%\com.markdownviewer.app\settings.json`。默认设置目录不可写时，应用会尝试备用目录，启动时也会检查备用记录。
+
+- **文件暂时缺失**时，将文件放回原路径，当前标签会尝试自动恢复。也可以按 `F5` 重试。
+- **启动时无法读取设置**时，先解除文件占用或恢复读取权限，再点「重新加载」。
+- **关窗时无法保存进度**时，保留窗口，解决文件占用或权限问题后点「重试保存」。
+
+更多设计细节见[开发方案与验收记录](docs/development-plan.md)。[交互预览](docs/interactive-preview.html)可直接用浏览器打开，无需启动开发服务。
