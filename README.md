@@ -2,7 +2,7 @@
 
 用于阅读本地技术文档的只读桌面应用。可以在同一份手册的两个标签里分别查看接口定义和调用示例，沿链接查阅其他文档，再回到离开时的段落。关闭窗口后，下次启动会恢复阅读现场。
 
-[快速启动](#快速启动) · [阅读与续读](#阅读与续读) · [快捷键](#快捷键) · [验证](#验证) · [桌面打包](#桌面打包)
+[下载安装包](https://github.com/YuricreamHoshi/markdown_viewer/releases) · [快速启动](#快速启动) · [阅读与续读](#阅读与续读) · [快捷键](#快捷键) · [验证](#验证) · [桌面打包](#桌面打包)
 
 ## 快速启动
 
@@ -136,6 +136,25 @@ pnpm tauri build
 ```
 
 Tauri 会先运行 `pnpm build`，再编译桌面应用并打包。默认情况下，当前平台的安装包位于 `src-tauri/target/release/bundle/`。
+
+### 通过 GitHub Actions 发布
+
+[Desktop release](https://github.com/YuricreamHoshi/markdown_viewer/actions/workflows/release.yml) 并行测试和构建 Windows、Linux 两个平台的 x64 安装包。要先试打包，可在工作流页面选择 **Run workflow**。手动运行仅生成可下载的构建产物，保留 7 天，不会发布版本。
+
+发布时，先确认要交付的提交已推送到 `master`，再给该提交打版本标签。以下命令以 `v0.1.0` 为例，请按实际版本替换。
+
+```sh
+git switch master
+git pull --ff-only origin master
+tag=v0.1.0
+git tag -a "$tag" -m "Markdown Viewer $tag"
+git push origin "refs/tags/$tag"
+```
+
+- 推送 `v1.2.3` 或 `1.2.3` 会创建正式版，`v1.2.3-rc.1` 等带后缀的版本会标为预发布。仅在本地打标签不会触发工作流。
+- 工作流用标签中的版本号覆盖本次 Tauri 构建配置，仓库内的版本文件保持不变。Windows MSI 内部版本使用纯数字部分。
+- 两个平台都成功后，工作流会将 Windows 的 NSIS `.exe` 和 `.msi`、Linux 的 `.deb` 和 `.AppImage`，以及 `SHA256SUMS` 校验文件上传到 [GitHub Releases](https://github.com/YuricreamHoshi/markdown_viewer/releases)。安装包未做代码签名。
+- 发布任务使用 GitHub 自动提供的 `GITHUB_TOKEN`，需要仓库允许工作流写入 `contents`。构建任务仅有仓库读取权限。
 
 ## 会话保存与恢复
 
