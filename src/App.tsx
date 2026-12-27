@@ -535,7 +535,12 @@ export default function App() {
     setReloadLabel(null);
     setProgress(0);
     setLightbox(null);
-    if (!filePath || error) updateNative(null, filePath);
+    if (!filePath) {
+      updateNative(null, filePath);
+    } else if (error) {
+      // Keep watching the missing file so a recreate can clear the error page.
+      updateNative({ path: filePath, content: "", encoding: "utf-8" }, filePath);
+    }
   }, [setActiveOutlineId, updateNative]);
 
   const showDocument = useCallback((
@@ -581,6 +586,7 @@ export default function App() {
     const current = ++documentEpochRef.current;
     void refreshSiblings(file.path, () => current === documentEpochRef.current && tab.id === activeTabIdRef.current);
     updateNative(file, file.path);
+    setToasts((prev) => prev.filter((toast) => toast.key !== "reload-failed"));
     scheduleSave();
   }, [refreshSiblings, replaceTabs, scheduleSave, setActiveOutlineId, updateNative]);
 
@@ -888,7 +894,7 @@ export default function App() {
     const id = activeTabIdRef.current;
     if (!id) return;
     if (!displayedTabRef.current) {
-      if (manual) await activateTab(id);
+      await activateTab(id, { restore: true });
       return;
     }
     if (manual) navigation.begin();
@@ -910,7 +916,9 @@ export default function App() {
       setReloadFresh(true);
       window.setTimeout(() => setReloadFresh(false), 3000);
     } catch (err) {
-      if (current()) pushToast("error", typeof err === "string" ? err : t(language, "openFailed"));
+      if (current()) {
+        pushToast("error", typeof err === "string" ? err : t(language, "openFailed"), undefined, "reload-failed");
+      }
     }
   }, [activateTab, language, navigation, prepareDocument, pushToast, rememberActivePosition, showDocument]);
 
@@ -918,7 +926,8 @@ export default function App() {
     if (!appWindow()) return;
     const unlistenPromise = listen<string>("markdown-changed", ({ payload }) => {
       const filePath = pathRef.current;
-      if (!filePath || !displayedTabRef.current) return;
+      const active = tabsRef.current.find((tab) => tab.id === activeTabIdRef.current);
+      if (!filePath || (!displayedTabRef.current && !active?.loadError)) return;
       if (payload && isMarkdownName(payload) && !samePath(payload, filePath)) return;
       const epoch = documentEpochRef.current;
       if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);

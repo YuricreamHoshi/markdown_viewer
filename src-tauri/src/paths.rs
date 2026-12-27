@@ -21,8 +21,8 @@ pub fn resolve_href(base_file: &Path, href: &str) -> Result<PathBuf, String> {
     }
 
     let without_hash = trimmed.split('#').next().unwrap_or(trimmed);
-    let decoded = percent_decode(without_hash);
-    let candidate = file_url_to_path(&decoded).unwrap_or_else(|| PathBuf::from(&decoded));
+    let candidate = file_url_to_path(without_hash)
+        .unwrap_or_else(|| PathBuf::from(percent_decode(without_hash)));
 
     let joined = if candidate.is_absolute() {
         candidate
@@ -49,6 +49,9 @@ pub fn file_url_to_path(input: &str) -> Option<PathBuf> {
     let mut rest = input[5..].to_string();
     if let Some(stripped) = rest.strip_prefix("//") {
         rest = stripped.to_string();
+        if let Some(path) = strip_localhost_host(&rest) {
+            rest = path;
+        }
     }
     let decoded = percent_decode(&rest);
     let mut path = decoded.replace('/', std::path::MAIN_SEPARATOR_STR);
@@ -98,6 +101,18 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn strip_localhost_host(rest: &str) -> Option<String> {
+    let lower = rest.to_ascii_lowercase();
+    let host = "localhost";
+    if lower == host {
+        return Some(String::new());
+    }
+    lower
+        .strip_prefix(host)
+        .filter(|path| path.starts_with('/'))
+        .map(|_| rest[host.len()..].to_string())
+}
+
 fn from_hex(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
@@ -122,5 +137,53 @@ pub fn mime_from_path(path: &Path) -> &'static str {
         Some("bmp") => "image/bmp",
         Some("ico") => "image/x-icon",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{file_url_to_path, resolve_href};
+    use std::path::{Path, PathBuf};
+
+    #[cfg(unix)]
+    const BASE: &str = "/docs/guide.md";
+    #[cfg(windows)]
+    const BASE: &str = r"C:\docs\guide.md";
+
+    #[test]
+    fn decodes_file_urls_only_once() {
+        #[cfg(unix)]
+        let href = "file:///tmp/a%2525b.md";
+        #[cfg(windows)]
+        let href = "file:///C:/tmp/a%2525b.md";
+        let resolved = resolve_href(Path::new(BASE), href).unwrap();
+        #[cfg(unix)]
+        assert_eq!(resolved, PathBuf::from("/tmp/a%25b.md"));
+        #[cfg(windows)]
+        assert_eq!(resolved, PathBuf::from(r"C:\tmp\a%25b.md"));
+    }
+
+    #[test]
+    fn resolves_localhost_file_urls_as_absolute_paths() {
+        #[cfg(unix)]
+        let href = "file://localhost/home/user/guide.md";
+        #[cfg(windows)]
+        let href = "file://localhost/C:/home/user/guide.md";
+        let path = file_url_to_path(href).unwrap();
+        #[cfg(unix)]
+        assert_eq!(path, PathBuf::from("/home/user/guide.md"));
+        #[cfg(windows)]
+        assert_eq!(path, PathBuf::from(r"C:\home\user\guide.md"));
+        let resolved = resolve_href(Path::new(BASE), href).unwrap();
+        assert_eq!(resolved, path);
+    }
+
+    #[test]
+    fn still_resolves_relative_links_beside_the_current_file() {
+        let resolved = resolve_href(Path::new(BASE), "notes%20one.md").unwrap();
+        #[cfg(unix)]
+        assert_eq!(resolved, PathBuf::from("/docs/notes one.md"));
+        #[cfg(windows)]
+        assert_eq!(resolved, PathBuf::from(r"C:\docs\notes one.md"));
     }
 }

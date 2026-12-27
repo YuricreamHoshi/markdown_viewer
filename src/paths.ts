@@ -1,11 +1,23 @@
+function isWindowsPath(path: string) {
+  return /^[A-Za-z]:[\\/]/.test(path)
+    || path.startsWith("\\\\")
+    || path.startsWith("//?/")
+    || (path.includes("\\") && !path.startsWith("/"));
+}
+
 export function fileName(path: string) {
-  return path.split(/[/\\]/).pop() || path;
+  const parts = path.split(isWindowsPath(path) ? /[/\\]/ : /\//);
+  return parts.pop() || path;
 }
 
 export function dirName(path: string) {
-  const parts = path.split(/[/\\]/);
+  const windows = isWindowsPath(path);
+  const parts = path.split(windows ? /[/\\]/ : /\//);
   parts.pop();
-  return parts.join("\\") || path;
+  if (!windows && path.startsWith("/")) {
+    return parts.length <= 1 ? "/" : parts.join("/");
+  }
+  return parts.join(windows ? "\\" : "/") || path;
 }
 
 export function isMarkdownName(path: string) {
@@ -13,8 +25,10 @@ export function isMarkdownName(path: string) {
 }
 
 function normalizedPath(path: string) {
-  const value = path.replace(/\\/g, "/").replace(/^\/\/\?\/UNC\//i, "//").replace(/^\/\/\?\//, "");
-  const windows = /^[A-Za-z]:\//.test(value) || value.startsWith("//") || path.includes("\\");
+  const windows = isWindowsPath(path);
+  const value = windows
+    ? path.replace(/\\/g, "/").replace(/^\/\/\?\/UNC\//i, "//").replace(/^\/\/\?\//, "")
+    : path;
   const root = value.match(/^(?:[A-Za-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/)?.[0] ?? "";
   const parts: string[] = [];
   for (const part of value.slice(root.length).split("/")) {
